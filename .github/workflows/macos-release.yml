@@ -1,0 +1,286 @@
+# SPDX-FileCopyrightText: 2026 The TotalDrop Contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Unified macOS release pipeline (ADR 0009, ADR 0015, ADR 0020):
+# - Triggered by `macos-v*` tags (with `origin/main` ancestry + Cargo.toml version guard)
+#   or manual `workflow_dispatch` dry-runs.
+# - Builds Apple Silicon (`arm64`), Intel (`x86_64`), and Universal (`arm64+x86_64`)
+#   TotalDrop.app bundles, UDZO `.dmg` images, and non-relocatable `.pkg` installers.
+# - Automatically activates Developer ID Application/Installer signing + Hardened Runtime
+#   + Apple Notary Service (`notarytool` + `stapler` + `spctl`) when Apple CI secrets are
+#   configured, and falls back safely to ADR 0009 account-free ad-hoc verification when
+#   secrets are absent in dry runs.
+# - Renders release-ready Homebrew Casks with real verified SHA-256 digests, emits
+#   consolidated `SHA256SUMS`, and attests Sigstore OIDC build provenance on tags.
+name: macOS Release (.dmg, .pkg, Homebrew Cask)
+
+on:
+  push:
+    tags:
+      - "macos-v*"
+  workflow_dispatch:
+    inputs:
+      require_notarization:
+        description: "Fail the run if Apple Developer ID / Notary secrets are absent"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-release-${{ github.ref }}
+  cancel-in-progress: "${{ !startsWith(github.ref, 'refs/tags/') }}"
+
+jobs:
+  release:
+    name: Build, Sign, Notarize & Package macOS Release (macos-15)
+    runs-on: macos-15
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "15.0"
+      SOURCE_DATE_EPOCH: "1760000000"
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Enforce release tag ancestry and single-source version parity
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 tools/check-versions.py
+          python3 tools/render-macos-assets.py --check
+          python3 tools/check-xcstrings-parity.py --check
+          python3 tools/render-homebrew-cask.py --check
+
+          VERSION="$(python3 -c 'import tomllib, pathlib; print(tomllib.loads(pathlib.Path("crates/totaldrop-macos-ffi/Cargo.toml").read_text())["package"]["version"])')"
+          BUILD_NUMBER="$(python3 -c 'import re, pathlib; m = re.search(r"pub const BUNDLE_VERSION: &str = \"([^\"]+)\";", pathlib.Path("crates/totaldrop-macos-ffi/src/lib.rs").read_text()); print(m.group(1))')"
+
+          if [[ "${GITHUB_REF}" == refs/tags/macos-v* ]]; then
+            TAG_NAME="${GITHUB_REF#refs/tags/}"
+            EXPECTED_TAG="macos-v${VERSION}"
+            if [[ "${TAG_NAME}" != "${EXPECTED_TAG}" ]]; then
+              echo "::error::Release tag ${TAG_NAME} does not match crates/totaldrop-macos-ffi/Cargo.toml version (${EXPECTED_TAG})."
+              exit 1
+            fi
+            git fetch origin main --depth=200
+            if ! git merge-base --is-ancestor "${GITHUB_SHA}" origin/main; then
+              echo "::error::Refusing to release commit ${GITHUB_SHA} because it is not an ancestor of origin/main."
+              exit 1
+            fi
+          fi
+
+          {
+            echo "version=${VERSION}"
+            echo "build_number=${BUILD_NUMBER}"
+          } >>"${GITHUB_OUTPUT}"
+
+      - name: Install the pinned Rust toolchain and dual macOS targets
+        shell: bash
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+
+      - name: Configure ephemeral Apple Developer ID keychain and Notary API key (when secrets are present)
+        id: signing
+        shell: bash
+        env:
+          APP_P12_B64: ${{ secrets.APPLE_DEVELOPER_ID_APPLICATION_P12_B64 }}
+          APP_P12_PASS: ${{ secrets.APPLE_DEVELOPER_ID_APPLICATION_P12_PASSWORD }}
+          APP_IDENTITY: ${{ secrets.APPLE_DEVELOPER_ID_APPLICATION }}
+          INST_P12_B64: ${{ secrets.APPLE_DEVELOPER_ID_INSTALLER_P12_B64 }}
+          INST_P12_PASS: ${{ secrets.APPLE_DEVELOPER_ID_INSTALLER_P12_PASSWORD }}
+          INST_IDENTITY: ${{ secrets.APPLE_DEVELOPER_ID_INSTALLER }}
+          ASC_KEY_ID: ${{ secrets.APPLE_ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.APPLE_ASC_ISSUER_ID }}
+          ASC_KEY_P8_B64: ${{ secrets.APPLE_ASC_KEY_P8_B64 }}
+          REQUIRE_NOTARIZATION: ${{ inputs.require_notarization || false }}
+        run: |
+          set -euo pipefail
+          KEYCHAIN_PATH="${RUNNER_TEMP}/totaldrop-signing.keychain-db"
+          ASC_KEY_PATH="${RUNNER_TEMP}/AuthKey.p8"
+
+          if [[ -z "${APP_P12_B64}" && -z "${APP_IDENTITY}" ]]; then
+            if [[ "${REQUIRE_NOTARIZATION}" == "true" ]]; then
+              echo "::error::require_notarization=true but Apple Developer ID secrets are not configured."
+              exit 1
+            fi
+            echo "::notice::Apple Developer ID secrets are absent; running ADR 0009 account-free ad-hoc verification mode."
+            echo "signed=false" >>"${GITHUB_OUTPUT}"
+            echo "notarized=false" >>"${GITHUB_OUTPUT}"
+            exit 0
+          fi
+
+          if [[ -z "${APP_P12_B64}" || -z "${APP_P12_PASS}" || -z "${APP_IDENTITY}" ]]; then
+            echo "::error::Incomplete Developer ID Application secret set (require P12_B64, P12_PASSWORD, and IDENTITY)."
+            exit 1
+          fi
+
+          KEYCHAIN_PASS="$(openssl rand -base64 32)"
+          security create-keychain -p "${KEYCHAIN_PASS}" "${KEYCHAIN_PATH}"
+          security set-keychain-settings -lut 21600 "${KEYCHAIN_PATH}"
+          security unlock-keychain -p "${KEYCHAIN_PASS}" "${KEYCHAIN_PATH}"
+
+          APP_P12_FILE="${RUNNER_TEMP}/dev-id-app.p12"
+          printf '%s' "${APP_P12_B64}" | base64 --decode > "${APP_P12_FILE}"
+          chmod 600 "${APP_P12_FILE}"
+          security import "${APP_P12_FILE}" -P "${APP_P12_PASS}" -A -t cert -f pkcs12 -k "${KEYCHAIN_PATH}"
+          rm -f "${APP_P12_FILE}"
+
+          if [[ -n "${INST_P12_B64}" || -n "${INST_P12_PASS}" || -n "${INST_IDENTITY}" ]]; then
+            if [[ -z "${INST_P12_B64}" || -z "${INST_P12_PASS}" || -z "${INST_IDENTITY}" ]]; then
+              echo "::error::Incomplete Developer ID Installer secret set (require P12_B64, P12_PASSWORD, and IDENTITY)."
+              exit 1
+            fi
+            INST_P12_FILE="${RUNNER_TEMP}/dev-id-installer.p12"
+            printf '%s' "${INST_P12_B64}" | base64 --decode > "${INST_P12_FILE}"
+            chmod 600 "${INST_P12_FILE}"
+            security import "${INST_P12_FILE}" -P "${INST_P12_PASS}" -A -t cert -f pkcs12 -k "${KEYCHAIN_PATH}"
+            rm -f "${INST_P12_FILE}"
+          elif [[ "${REQUIRE_NOTARIZATION}" == "true" ]]; then
+            echo "::error::require_notarization=true but Apple Developer ID Installer secrets are missing; refusing to ship unsigned .pkg installers."
+            exit 1
+          fi
+
+          security list-keychains -d user -s "${KEYCHAIN_PATH}" login.keychain-db
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "${KEYCHAIN_PASS}" "${KEYCHAIN_PATH}"
+          echo "signed=true" >>"${GITHUB_OUTPUT}"
+
+          if [[ -n "${ASC_KEY_ID}" || -n "${ASC_ISSUER_ID}" || -n "${ASC_KEY_P8_B64}" ]]; then
+            if [[ -z "${ASC_KEY_ID}" || -z "${ASC_ISSUER_ID}" || -z "${ASC_KEY_P8_B64}" ]]; then
+              echo "::error::Incomplete App Store Connect API secret set (require KEY_ID, ISSUER_ID, and KEY_P8_B64)."
+              exit 1
+            fi
+            printf '%s' "${ASC_KEY_P8_B64}" | base64 --decode > "${ASC_KEY_PATH}"
+            chmod 600 "${ASC_KEY_PATH}"
+            echo "notarized=true" >>"${GITHUB_OUTPUT}"
+            echo "asc_key_path=${ASC_KEY_PATH}" >>"${GITHUB_OUTPUT}"
+          else
+            if [[ "${REQUIRE_NOTARIZATION}" == "true" ]]; then
+              echo "::error::require_notarization=true but App Store Connect Notary secrets are missing."
+              exit 1
+            fi
+            echo "notarized=false" >>"${GITHUB_OUTPUT}"
+          fi
+
+      - name: Build, sign, package & verify arm64, x86_64, and universal installers
+        shell: bash
+        env:
+          TOTALDROP_VERSION: ${{ steps.meta.outputs.version }}
+          TOTALDROP_BUILD_NUMBER: ${{ steps.meta.outputs.build_number }}
+          NOTARIZED: ${{ steps.signing.outputs.notarized }}
+          REQUIRE_NOTARIZATION: ${{ inputs.require_notarization || false }}
+          APPLE_DEVELOPER_ID_APPLICATION: ${{ secrets.APPLE_DEVELOPER_ID_APPLICATION }}
+          APPLE_DEVELOPER_ID_INSTALLER: ${{ secrets.APPLE_DEVELOPER_ID_INSTALLER }}
+          APPLE_ASC_KEY_ID: ${{ secrets.APPLE_ASC_KEY_ID }}
+          APPLE_ASC_ISSUER_ID: ${{ secrets.APPLE_ASC_ISSUER_ID }}
+          APPLE_ASC_KEY_PATH: ${{ steps.signing.outputs.asc_key_path }}
+        run: |
+          set -euo pipefail
+          RELEASE_DIR="${RUNNER_TEMP}/macos-release-dist"
+          mkdir -p "${RELEASE_DIR}/Casks"
+
+          ./target-arm64/build.sh
+          ./target-arm64/codesign-and-notarize.sh dist/arm64/TotalDrop.app
+          ./target-arm64/create-dmg.sh dist/arm64 dist/arm64/TotalDrop.app
+          ./target-arm64/create-pkg.sh dist/arm64 dist/arm64/TotalDrop.app
+
+          BUILD_UNIVERSAL=1 ./target-x86_64/build.sh
+          ./target-x86_64/codesign-and-notarize.sh dist/x86_64/TotalDrop.app
+          ./target-x86_64/create-dmg.sh dist/x86_64 dist/x86_64/TotalDrop.app
+          ./target-x86_64/create-pkg.sh dist/x86_64 dist/x86_64/TotalDrop.app
+
+          ./target-arm64/codesign-and-notarize.sh dist/universal/TotalDrop.app
+          ./target-arm64/create-universal-packages.sh dist/universal dist/universal/TotalDrop.app
+
+          for arch in arm64 x86_64 universal; do
+            dmg="dist/${arch}/TotalDrop-${TOTALDROP_VERSION}-${arch}.dmg"
+            pkg="dist/${arch}/TotalDrop-${TOTALDROP_VERSION}-${arch}.pkg"
+            if [[ "${NOTARIZED}" == "true" ]]; then
+              ./target-arm64/codesign-and-notarize.sh --notarize-only "${dmg}"
+              if [[ -n "${APPLE_DEVELOPER_ID_INSTALLER:-}" ]]; then
+                ./target-arm64/codesign-and-notarize.sh --notarize-only "${pkg}"
+              elif [[ "${REQUIRE_NOTARIZATION}" == "true" ]]; then
+                echo "::error::require_notarization=true but APPLE_DEVELOPER_ID_INSTALLER is unset; refusing to ship unsigned ${pkg}."
+                exit 1
+              fi
+            fi
+            cp "${dmg}" "${RELEASE_DIR}/"
+            cp "${pkg}" "${RELEASE_DIR}/"
+          done
+
+          (
+            cd "${RELEASE_DIR}"
+            shasum -a 256 \
+              "TotalDrop-${TOTALDROP_VERSION}-arm64.dmg" \
+              "TotalDrop-${TOTALDROP_VERSION}-arm64.pkg" \
+              "TotalDrop-${TOTALDROP_VERSION}-x86_64.dmg" \
+              "TotalDrop-${TOTALDROP_VERSION}-x86_64.pkg" \
+              "TotalDrop-${TOTALDROP_VERSION}-universal.dmg" \
+              "TotalDrop-${TOTALDROP_VERSION}-universal.pkg" > SHA256SUMS
+            shasum -a 256 -c SHA256SUMS
+          )
+
+          for arch in arm64 x86_64 universal; do
+            python3 tools/verify-macos-bundle.py \
+              --app "dist/${arch}/TotalDrop.app" \
+              --version "${TOTALDROP_VERSION}" \
+              --build-number "${TOTALDROP_BUILD_NUMBER}" \
+              --arch "${arch}" \
+              --check-native \
+              --dmg "${RELEASE_DIR}/TotalDrop-${TOTALDROP_VERSION}-${arch}.dmg" \
+              --pkg "${RELEASE_DIR}/TotalDrop-${TOTALDROP_VERSION}-${arch}.pkg" \
+              --sha256sums "${RELEASE_DIR}/SHA256SUMS"
+          done
+
+          python3 tools/render-homebrew-cask.py \
+            --render-release dual \
+            --version "${TOTALDROP_VERSION}" \
+            --sha256sums "${RELEASE_DIR}/SHA256SUMS" \
+            --output "${RELEASE_DIR}/Casks/totaldrop.rb"
+          python3 tools/render-homebrew-cask.py \
+            --render-release x86_64 \
+            --version "${TOTALDROP_VERSION}" \
+            --sha256sums "${RELEASE_DIR}/SHA256SUMS" \
+            --output "${RELEASE_DIR}/Casks/totaldrop-x86_64.rb"
+
+      - name: Clean up ephemeral Apple keychain and API key
+        if: always()
+        shell: bash
+        run: |
+          rm -f "${RUNNER_TEMP}/AuthKey.p8" "${RUNNER_TEMP}/dev-id-app.p12" "${RUNNER_TEMP}/dev-id-installer.p12"
+          if [[ -f "${RUNNER_TEMP}/totaldrop-signing.keychain-db" ]]; then
+            security delete-keychain "${RUNNER_TEMP}/totaldrop-signing.keychain-db" || true
+          fi
+
+      - name: Upload macOS release installers, Homebrew Casks & SHA256SUMS
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: totaldrop-macos-release-${{ steps.meta.outputs.version }}
+          path: |
+            ${{ runner.temp }}/macos-release-dist/TotalDrop-${{ steps.meta.outputs.version }}-*.dmg
+            ${{ runner.temp }}/macos-release-dist/TotalDrop-${{ steps.meta.outputs.version }}-*.pkg
+            ${{ runner.temp }}/macos-release-dist/Casks/*.rb
+            ${{ runner.temp }}/macos-release-dist/SHA256SUMS
+          if-no-files-found: error
+
+      - name: Attest Sigstore OIDC build provenance on macos-v* tags
+        if: startsWith(github.ref, 'refs/tags/macos-v')
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            ${{ runner.temp }}/macos-release-dist/TotalDrop-${{ steps.meta.outputs.version }}-arm64.dmg
+            ${{ runner.temp }}/macos-release-dist/TotalDrop-${{ steps.meta.outputs.version }}-arm64.pkg
+            ${{ runner.temp }}/macos-release-dist/TotalDrop-${{ steps.meta.outputs.version }}-x86_64.dmg
+            ${{ runner.temp }}/macos-release-dist/TotalDrop-${{ steps.meta.outputs.version }}-x86_64.pkg
+            ${{ runner.temp }}/macos-release-dist/TotalDrop-${{ steps.meta.outputs.version }}-universal.dmg
+            ${{ runner.temp }}/macos-release-dist/TotalDrop-${{ steps.meta.outputs.version }}-universal.pkg

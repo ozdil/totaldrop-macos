@@ -1,0 +1,109 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 The TotalDrop Contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Builds a genuine non-relocatable macOS installer .pkg (Intel x86_64)
+# using native pkgbuild + productbuild, optionally signs with Developer ID Installer,
+# and emits SHA256SUMS.
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
+VERSION="${TOTALDROP_VERSION:-0.3.0-beta.6}"
+OUT_DIR="${1:-${ROOT_DIR}/dist/x86_64}"
+APP_BUNDLE="${2:-${OUT_DIR}/TotalDrop.app}"
+PKG_NAME="TotalDrop-${VERSION}-x86_64.pkg"
+PKG_PATH="${OUT_DIR}/${PKG_NAME}"
+
+if [[ ! -d "${APP_BUNDLE}" ]]; then
+  echo "error: missing app bundle at ${APP_BUNDLE}" >&2
+  exit 1
+fi
+
+WORK_DIR="$(mktemp -d)"
+trap 'rm -rf "${WORK_DIR}"' EXIT
+
+PAYLOAD_ROOT="${WORK_DIR}/payload"
+COMPONENT_PLIST="${WORK_DIR}/component.plist"
+COMPONENT_PKG="${WORK_DIR}/TotalDrop-component.pkg"
+DIST_XML="${WORK_DIR}/distribution.xml"
+
+mkdir -p "${OUT_DIR}" "${PAYLOAD_ROOT}"
+cp -R "${APP_BUNDLE}" "${PAYLOAD_ROOT}/TotalDrop.app"
+
+# Disable bundle relocation so upgrades always update /Applications/TotalDrop.app.
+pkgbuild --analyze --root "${PAYLOAD_ROOT}" "${COMPONENT_PLIST}"
+python3 - "${COMPONENT_PLIST}" <<'PY'
+import plistlib
+import sys
+from pathlib import Path
+
+p = Path(sys.argv[1])
+data = plistlib.loads(p.read_bytes())
+for entry in data:
+    if isinstance(entry, dict):
+        entry["BundleIsRelocatable"] = False
+p.write_bytes(plistlib.dumps(data))
+PY
+
+pkgbuild \
+  --root "${PAYLOAD_ROOT}" \
+  --component-plist "${COMPONENT_PLIST}" \
+  --identifier "app.totaldrop.mac.pkg" \
+  --version "${VERSION}" \
+  --install-location "/Applications" \
+  "${COMPONENT_PKG}"
+
+cat >"${DIST_XML}" <<EOF
+<?xml version="1.0" encoding="utf-8"?>
+<installer-gui-script minSpecVersion="2">
+  <title>TotalDrop ${VERSION}</title>
+  <options customize="never" require-scripts="false" hostArchitectures="x86_64"/>
+  <domains enable_localSystem="true"/>
+  <volume-check>
+    <allowed-os-versions>
+      <os-version min="15.0"/>
+    </allowed-os-versions>
+  </volume-check>
+  <choices-outline>
+    <line choice="app.totaldrop.mac.choice"/>
+  </choices-outline>
+  <choice id="app.totaldrop.mac.choice" title="TotalDrop">
+    <pkg-ref id="app.totaldrop.mac.pkg"/>
+  </choice>
+  <pkg-ref id="app.totaldrop.mac.pkg" version="${VERSION}" onConclusion="none">TotalDrop-component.pkg</pkg-ref>
+</installer-gui-script>
+EOF
+
+rm -f "${PKG_PATH}"
+if [[ -n "${APPLE_DEVELOPER_ID_INSTALLER:-}" ]]; then
+  echo "==> [x86_64] Building signed distribution installer ${PKG_NAME}"
+  productbuild \
+    --distribution "${DIST_XML}" \
+    --package-path "${WORK_DIR}" \
+    --sign "${APPLE_DEVELOPER_ID_INSTALLER}" \
+    --timestamp \
+    "${PKG_PATH}"
+  pkgutil --check-signature "${PKG_PATH}"
+else
+  echo "==> [x86_64] Building unsigned distribution installer ${PKG_NAME} (ADR 0009 account-free CI mode)"
+  productbuild \
+    --distribution "${DIST_XML}" \
+    --package-path "${WORK_DIR}" \
+    "${PKG_PATH}"
+fi
+
+(
+  cd "${OUT_DIR}"
+  shasum -a 256 "${PKG_NAME}" > "${PKG_NAME}.sha256"
+  if [[ -f SHA256SUMS ]]; then
+    grep -v " ${PKG_NAME}\$" SHA256SUMS > SHA256SUMS.tmp || true
+    cat "${PKG_NAME}.sha256" >> SHA256SUMS.tmp
+    mv SHA256SUMS.tmp SHA256SUMS
+  else
+    cp "${PKG_NAME}.sha256" SHA256SUMS
+  fi
+  rm -f "${PKG_NAME}.sha256"
+)
+echo "==> [x86_64] Created ${PKG_PATH}"
