@@ -30,7 +30,9 @@ use serde::Serialize;
 use totaldrop_macos_bridge::{
     CUSTOM_SCHEME_PREFIX, FinderSkipReason, MacLinkOutcome, MacLocalizationBundle,
     MacTransferConfig, UNIVERSAL_LINK_PREFIX, WindowActivity, format_selection_summary,
-    format_transfer_progress, handle_macos_open_url, validate_finder_file_urls,
+    format_transfer_progress, handle_macos_open_url, inspect_send_text,
+    supported_locale_descriptors, validate_destination_path, validate_finder_file_urls,
+    validate_transfer_config,
 };
 use totaldrop_proto::TransferCode;
 
@@ -135,6 +137,9 @@ struct FinderBatchDto {
     busy: bool,
     accepted: Vec<FinderItemDto>,
     skipped: Vec<FinderSkippedDto>,
+    total_bytes: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    summary_text: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     notice: Option<String>,
 }
@@ -169,6 +174,55 @@ struct FormattedProgressDto {
 struct FormattedSelectionDto {
     ok: bool,
     summary: String,
+}
+
+#[derive(Serialize)]
+struct LocaleDescriptorDto {
+    tag: &'static str,
+    autonym: &'static str,
+    is_rtl: bool,
+    is_draft: bool,
+}
+
+#[derive(Serialize)]
+struct SupportedLocalesDto {
+    ok: bool,
+    locales: Vec<LocaleDescriptorDto>,
+}
+
+#[derive(Serialize)]
+struct ConfigValidationDto {
+    ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    field: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    message: Option<String>,
+}
+
+#[derive(Serialize)]
+struct DestinationValidationDto {
+    ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    normalized_path: Option<String>,
+    display_path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    message: Option<String>,
+}
+
+#[derive(Serialize)]
+struct SendTextCheckDto {
+    ok: bool,
+    byte_len: u64,
+    max_bytes: u64,
+    too_long: bool,
+    has_hidden_controls: bool,
+    shortened_preview: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    too_long_message: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hidden_controls_message: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    shortened_message: Option<String>,
 }
 
 fn into_c_string_ptr(mut text: String) -> *mut c_char {
@@ -351,7 +405,7 @@ pub extern "C" fn totaldrop_mac_version_json() -> *mut c_char {
 }
 
 /// Exports the negotiated 35-language macOS localization bundle JSON
-/// (`locale`, `isRtl`, `isDraft`, `strings`).
+/// (`locale`, `isRtl`, `isDraft`, `versionLabel`, `strings`).
 ///
 /// The returned pointer must be freed with [`totaldrop_mac_string_free`].
 ///
@@ -376,7 +430,40 @@ pub unsafe extern "C" fn totaldrop_mac_ui_bundle_json(
             Err(msg) => return error_json("invalid_utf8", Some("errorOther"), msg),
         };
         let bundle = build_bundle(langs, numeric);
-        into_c_string_ptr(bundle.export_swiftui_json())
+        let raw_json = bundle.export_swiftui_json();
+        match serde_json::from_str::<serde_json::Value>(&raw_json) {
+            Ok(mut val) => {
+                if let Some(obj) = val.as_object_mut() {
+                    obj.insert(
+                        "versionLabel".to_owned(),
+                        serde_json::Value::String(bundle.format_version_label(APP_VERSION)),
+                    );
+                }
+                serialize_or_error(&val)
+            }
+            Err(_) => into_c_string_ptr(raw_json),
+        }
+    })
+}
+
+/// Returns JSON listing all 35 supported TotalDrop locales (`tag`, `autonym`,
+/// `is_rtl`, `is_draft`) computed directly from `totaldrop-l10n`.
+///
+/// The returned pointer must be freed with [`totaldrop_mac_string_free`].
+#[unsafe(no_mangle)]
+pub extern "C" fn totaldrop_mac_supported_locales_json() -> *mut c_char {
+    guard_ffi_json(|| {
+        let locales = supported_locale_descriptors()
+            .into_iter()
+            .map(|d| LocaleDescriptorDto {
+                tag: d.tag,
+                autonym: d.autonym,
+                is_rtl: d.is_rtl,
+                is_draft: d.is_draft,
+            })
+            .collect();
+        let dto = SupportedLocalesDto { ok: true, locales };
+        serialize_or_error(&dto)
     })
 }
 
@@ -591,6 +678,8 @@ pub unsafe extern "C" fn totaldrop_mac_validate_finder_urls_json(
                     reason: skip_reason_str(&reason),
                 })
                 .collect(),
+            total_bytes: batch.total_bytes,
+            summary_text: batch.summary_text,
             notice: batch.notice,
         };
         serialize_or_error(&dto)
@@ -742,6 +831,148 @@ pub unsafe extern "C" fn totaldrop_mac_format_selection_json(
     })
 }
 
+/// Validates a transfer configuration JSON object (`server`, `relay`, `stun`,
+/// `privacy_mode`) strictly in Rust.
+///
+/// The returned pointer must be freed with [`totaldrop_mac_string_free`].
+///
+/// # Safety
+///
+/// Each non-null pointer must point to a valid NUL-terminated C string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn totaldrop_mac_validate_config_json(
+    config_json: *const c_char,
+    preferred_langs_json: *const c_char,
+    numeric_locale: *const c_char,
+) -> *mut c_char {
+    guard_ffi_json(|| {
+        // SAFETY: Forwarded from this function's safety contract.
+        let cfg_str = match unsafe { read_optional_c_str(config_json) } {
+            Ok(v) => v,
+            Err(msg) => return error_json("invalid_utf8", Some("errorBadServer"), msg),
+        };
+        // SAFETY: Forwarded from this function's safety contract.
+        let langs = match unsafe { read_optional_c_str(preferred_langs_json) } {
+            Ok(v) => v,
+            Err(msg) => return error_json("invalid_utf8", Some("errorOther"), msg),
+        };
+        // SAFETY: Forwarded from this function's safety contract.
+        let numeric = match unsafe { read_optional_c_str(numeric_locale) } {
+            Ok(v) => v,
+            Err(msg) => return error_json("invalid_utf8", Some("errorOther"), msg),
+        };
+        let bundle = build_bundle(langs, numeric);
+        let config = match parse_config(cfg_str) {
+            Ok(c) => c,
+            Err(_) => {
+                let dto = ConfigValidationDto {
+                    ok: false,
+                    field: Some("server"),
+                    message: Some(bundle.text("errorBadServer")),
+                };
+                return serialize_or_error(&dto);
+            }
+        };
+        let res = validate_transfer_config(&config, &bundle);
+        let dto = ConfigValidationDto {
+            ok: res.ok,
+            field: res.field,
+            message: res.message,
+        };
+        serialize_or_error(&dto)
+    })
+}
+
+/// Validates a macOS receive destination directory path strictly in Rust.
+///
+/// The returned pointer must be freed with [`totaldrop_mac_string_free`].
+///
+/// # Safety
+///
+/// Each non-null pointer must point to a valid NUL-terminated C string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn totaldrop_mac_validate_destination_json(
+    dest_path: *const c_char,
+    preferred_langs_json: *const c_char,
+    numeric_locale: *const c_char,
+) -> *mut c_char {
+    guard_ffi_json(|| {
+        // SAFETY: Forwarded from this function's safety contract.
+        let path_opt = match unsafe { read_optional_c_str(dest_path) } {
+            Ok(v) => v,
+            Err(msg) => return error_json("invalid_utf8", Some("errorStorage"), msg),
+        };
+        // SAFETY: Forwarded from this function's safety contract.
+        let langs = match unsafe { read_optional_c_str(preferred_langs_json) } {
+            Ok(v) => v,
+            Err(msg) => return error_json("invalid_utf8", Some("errorOther"), msg),
+        };
+        // SAFETY: Forwarded from this function's safety contract.
+        let numeric = match unsafe { read_optional_c_str(numeric_locale) } {
+            Ok(v) => v,
+            Err(msg) => return error_json("invalid_utf8", Some("errorOther"), msg),
+        };
+        let bundle = build_bundle(langs, numeric);
+        let raw_path = path_opt.unwrap_or_default();
+        let res = validate_destination_path(raw_path, &bundle);
+        let dto = DestinationValidationDto {
+            ok: res.ok,
+            normalized_path: res.normalized_path,
+            display_path: res.display_path,
+            message: res.message,
+        };
+        serialize_or_error(&dto)
+    })
+}
+
+/// Inspects Send text strictly in Rust for `MAX_TEXT` byte limit, hidden
+/// Bidi/control characters, and inline display truncation.
+///
+/// The returned pointer must be freed with [`totaldrop_mac_string_free`].
+///
+/// # Safety
+///
+/// Each non-null pointer must point to a valid NUL-terminated C string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn totaldrop_mac_inspect_send_text_json(
+    raw_text: *const c_char,
+    preferred_langs_json: *const c_char,
+    numeric_locale: *const c_char,
+) -> *mut c_char {
+    guard_ffi_json(|| {
+        // SAFETY: Forwarded from this function's safety contract.
+        let text_opt = match unsafe { read_optional_c_str(raw_text) } {
+            Ok(v) => v,
+            Err(msg) => return error_json("invalid_utf8", Some("errorOther"), msg),
+        };
+        // SAFETY: Forwarded from this function's safety contract.
+        let langs = match unsafe { read_optional_c_str(preferred_langs_json) } {
+            Ok(v) => v,
+            Err(msg) => return error_json("invalid_utf8", Some("errorOther"), msg),
+        };
+        // SAFETY: Forwarded from this function's safety contract.
+        let numeric = match unsafe { read_optional_c_str(numeric_locale) } {
+            Ok(v) => v,
+            Err(msg) => return error_json("invalid_utf8", Some("errorOther"), msg),
+        };
+        let bundle = build_bundle(langs, numeric);
+        let text = text_opt.unwrap_or_default();
+        let check = inspect_send_text(text, &bundle);
+        let dto = SendTextCheckDto {
+            ok: check.ok,
+            byte_len: check.byte_len,
+            max_bytes: check.max_bytes,
+            too_long: check.too_long,
+            has_hidden_controls: check.has_hidden_controls,
+            shortened_preview: check.shortened_preview,
+            too_long_message: check.too_long_message,
+            hidden_controls_message: check.hidden_controls_message,
+            shortened_message: check.shortened_message,
+        };
+        serialize_or_error(&dto)
+    })
+}
+
 /// Starts an asynchronous file/folder send session.
 ///
 /// Returns a monotonic non-zero handle, or `0` on invalid input.
@@ -788,6 +1019,9 @@ pub unsafe extern "C" fn totaldrop_mac_session_start_send_files(
             return 0;
         };
         let bundle = build_bundle(langs, numeric);
+        if !validate_transfer_config(&config, &bundle).ok {
+            return 0;
+        }
         sessions::start_send_files(paths, config, bundle)
     })
 }
@@ -811,7 +1045,9 @@ pub unsafe extern "C" fn totaldrop_mac_session_start_send_text(
         let Ok(Some(raw_text)) = (unsafe { read_optional_c_str(text) }) else {
             return 0;
         };
-        if raw_text.is_empty() {
+        if raw_text.is_empty()
+            || u64::try_from(raw_text.len()).unwrap_or(u64::MAX) > totaldrop_core::MAX_TEXT
+        {
             return 0;
         }
         // SAFETY: Forwarded from this function's safety contract.
@@ -830,6 +1066,9 @@ pub unsafe extern "C" fn totaldrop_mac_session_start_send_text(
             return 0;
         };
         let bundle = build_bundle(langs, numeric);
+        if !validate_transfer_config(&config, &bundle).ok {
+            return 0;
+        }
         sessions::start_send_text(raw_text.to_owned(), config, bundle)
     })
 }
@@ -873,6 +1112,9 @@ pub unsafe extern "C" fn totaldrop_mac_session_start_receive(
             return 0;
         };
         let bundle = build_bundle(langs, numeric);
+        if !validate_transfer_config(&config, &bundle).ok {
+            return 0;
+        }
         sessions::start_receive(trimmed.to_owned(), config, bundle)
     })
 }
@@ -1449,6 +1691,11 @@ mod tests {
         assert_eq!(final_text["received_text"], secret_note);
         assert_eq!(final_text["sanitized_text"], "macOS note <U+202E>rtl-check");
         assert_eq!(final_text["text_had_hidden_controls"], true);
+        assert!(
+            final_text["summary_text"]
+                .as_str()
+                .is_some_and(|s| !s.is_empty())
+        );
 
         let _ = poll_events_until(text_send, Duration::from_secs(15), |ev| {
             ev["event"] == "done" || ev["event"] == "failed"
@@ -1458,5 +1705,132 @@ mod tests {
 
         rv_task.abort();
         let _ = std::fs::remove_dir_all(&temp_root);
+    }
+
+    #[test]
+    fn supported_locales_and_version_label_contract() {
+        let supported = take_json(totaldrop_mac_supported_locales_json());
+        assert_eq!(supported["ok"], true);
+        let locales = supported["locales"].as_array().unwrap();
+        assert_eq!(locales.len(), 35);
+        let ar = locales.iter().find(|l| l["tag"] == "ar").unwrap();
+        assert_eq!(ar["is_rtl"], true);
+        assert_eq!(ar["autonym"], "العربية");
+
+        let bundle = take_json(unsafe {
+            totaldrop_mac_ui_bundle_json(cstr("[\"tr-TR\"]").as_ptr(), cstr("tr_TR").as_ptr())
+        });
+        assert_eq!(bundle["locale"], "tr");
+        assert!(
+            bundle["versionLabel"]
+                .as_str()
+                .is_some_and(|v| v.contains(APP_VERSION))
+        );
+    }
+
+    #[test]
+    fn config_destination_and_send_text_validators_and_session_guards() {
+        let valid_cfg = take_json(unsafe {
+            totaldrop_mac_validate_config_json(
+                ptr::null(),
+                cstr("[\"en-US\"]").as_ptr(),
+                cstr("en_US").as_ptr(),
+            )
+        });
+        assert_eq!(valid_cfg["ok"], true);
+
+        let bad_cfg_str = json!({
+            "server": "http://insecure.example.com",
+            "relay": "wss://relay.totaldrop.app",
+            "stun": "stun.cloudflare.com:3478",
+            "privacy_mode": false,
+            "stronger_code": false
+        })
+        .to_string();
+        let bad_cfg = take_json(unsafe {
+            totaldrop_mac_validate_config_json(
+                cstr(&bad_cfg_str).as_ptr(),
+                cstr("[\"en-US\"]").as_ptr(),
+                cstr("en_US").as_ptr(),
+            )
+        });
+        assert_eq!(bad_cfg["ok"], false);
+        assert_eq!(bad_cfg["field"], "server");
+
+        // Session starters must refuse invalid configs cleanly with handle 0.
+        assert_eq!(
+            unsafe {
+                totaldrop_mac_session_start_send_text(
+                    cstr("hello").as_ptr(),
+                    cstr(&bad_cfg_str).as_ptr(),
+                    cstr("[\"en-US\"]").as_ptr(),
+                    cstr("en_US").as_ptr(),
+                )
+            },
+            0
+        );
+        assert_eq!(
+            unsafe {
+                totaldrop_mac_session_start_receive(
+                    cstr("7-harbor-rocket").as_ptr(),
+                    cstr(&bad_cfg_str).as_ptr(),
+                    cstr("[\"en-US\"]").as_ptr(),
+                    cstr("en_US").as_ptr(),
+                )
+            },
+            0
+        );
+
+        let dest_bad = take_json(unsafe {
+            totaldrop_mac_validate_destination_json(
+                cstr("/tmp/../etc").as_ptr(),
+                cstr("[\"en-US\"]").as_ptr(),
+                cstr("en_US").as_ptr(),
+            )
+        });
+        assert_eq!(dest_bad["ok"], false);
+
+        let dest_ok = take_json(unsafe {
+            totaldrop_mac_validate_destination_json(
+                cstr(&std::env::temp_dir().to_string_lossy()).as_ptr(),
+                cstr("[\"en-US\"]").as_ptr(),
+                cstr("en_US").as_ptr(),
+            )
+        });
+        assert_eq!(dest_ok["ok"], true);
+
+        let text_bidi = take_json(unsafe {
+            totaldrop_mac_inspect_send_text_json(
+                cstr("hello\u{202E}world").as_ptr(),
+                cstr("[\"en-US\"]").as_ptr(),
+                cstr("en_US").as_ptr(),
+            )
+        });
+        assert_eq!(text_bidi["ok"], true);
+        assert_eq!(text_bidi["has_hidden_controls"], true);
+        assert!(text_bidi["hidden_controls_message"].is_string());
+
+        let too_big = "a".repeat(usize::try_from(totaldrop_core::MAX_TEXT).unwrap() + 1);
+        let text_big = take_json(unsafe {
+            totaldrop_mac_inspect_send_text_json(
+                cstr(&too_big).as_ptr(),
+                cstr("[\"en-US\"]").as_ptr(),
+                cstr("en_US").as_ptr(),
+            )
+        });
+        assert_eq!(text_big["ok"], false);
+        assert_eq!(text_big["too_long"], true);
+        assert!(text_big["too_long_message"].is_string());
+        assert_eq!(
+            unsafe {
+                totaldrop_mac_session_start_send_text(
+                    cstr(&too_big).as_ptr(),
+                    ptr::null(),
+                    cstr("[\"en-US\"]").as_ptr(),
+                    cstr("en_US").as_ptr(),
+                )
+            },
+            0
+        );
     }
 }

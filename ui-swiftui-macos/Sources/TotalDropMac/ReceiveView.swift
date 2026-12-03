@@ -6,12 +6,11 @@ import SwiftUI
 import UniformTypeIdentifiers
 import Vision
 
-/// Native macOS SwiftUI view for entering or pasting a transfer code, scanning a QR image,
-/// reviewing the offer and verification words, accepting or declining through Rust FFI,
-/// and displaying received text or saving verified files to `~/Downloads/TotalDrop`.
+/// Native macOS SwiftUI view for receiving files or inline text through `totaldrop-macos-ffi`.
 public struct ReceiveView: View {
     @Bindable var model: MacAppModel
     @State private var isQRImagePickerPresented = false
+    @State private var isStopConfirmPresented = false
 
     public init(model: MacAppModel) {
         self.model = model
@@ -26,6 +25,7 @@ public struct ReceiveView: View {
                     Text(model.t("receiveCodeHelp", fallback: "Ask the sender for their code."))
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
 
                 switch model.phase {
@@ -36,7 +36,7 @@ public struct ReceiveView: View {
                     _,
                     _,
                     _,
-                    _,
+                    let isText,
                     let headline,
                     let summaryLine,
                     let words,
@@ -45,6 +45,7 @@ public struct ReceiveView: View {
                     let hasHiddenControls
                 ):
                     offerCard(
+                        isText: isText,
                         headline: headline,
                         summaryLine: summaryLine,
                         words: words,
@@ -52,8 +53,13 @@ public struct ReceiveView: View {
                         moreNamesLine: moreNamesLine,
                         hasHiddenControls: hasHiddenControls
                     )
-                case .transferring(_, _, let percent, let fractionText, _, let words):
-                    receivingCard(percent: percent, fractionText: fractionText, words: words)
+                case .transferring(_, _, let percent, let percentText, let fractionText, _, let words):
+                    receivingCard(
+                        percent: percent,
+                        percentText: percentText,
+                        fractionText: fractionText,
+                        words: words
+                    )
                 case .completed(
                     let summaryText,
                     let savedFolder,
@@ -87,6 +93,17 @@ public struct ReceiveView: View {
                 readQRCode(from: imageURL)
             }
         }
+        .alert(
+            model.t("cancelTransferTitle", fallback: "Stop this transfer?"),
+            isPresented: $isStopConfirmPresented
+        ) {
+            Button(model.t("keepGoing", fallback: "Keep going"), role: .cancel) {}
+            Button(model.t("stop", fallback: "Stop"), role: .destructive) {
+                model.stopActiveTransfer()
+            }
+        } message: {
+            Text(model.t("cancelTransferBody", fallback: "The other side will be told the transfer stopped."))
+        }
     }
 
     private var codeEntryCard: some View {
@@ -101,6 +118,8 @@ public struct ReceiveView: View {
                 )
                 .textFieldStyle(.roundedBorder)
                 .font(.system(.body, design: .monospaced))
+                .autocorrectionDisabled(true)
+                .environment(\.layoutDirection, .leftToRight)
                 .onSubmit {
                     model.startReceiveConnection()
                 }
@@ -124,18 +143,28 @@ public struct ReceiveView: View {
                 }
             }
 
-            HStack {
-                Text(model.destinationFolder.path)
+            HStack(spacing: 10) {
+                Text(model.destinationDisplayPath)
                     .font(.caption.monospaced())
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .truncationMode(.middle)
-                Spacer()
+
+                Button {
+                    model.chooseDestinationFolderWithPanel()
+                } label: {
+                    Image(systemName: "folder")
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel(model.t("openFolder", fallback: "Open folder"))
+
+                Spacer(minLength: 10)
+
                 Button {
                     model.startReceiveConnection()
                 } label: {
                     Text(model.t("receiveConnect", fallback: "Connect"))
-                        .frame(minWidth: 110)
+                        .padding(.horizontal, 10)
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.large)
@@ -147,14 +176,15 @@ public struct ReceiveView: View {
     }
 
     private func connectingCard(code: String) -> some View {
-        HStack(spacing: 12) {
-            ProgressView()
+        HStack(spacing: 14) {
+            KoseMarkView(state: .active, size: 28)
             VStack(alignment: .leading, spacing: 2) {
                 Text(model.t("receiveConnecting", fallback: "Connecting securely…"))
                     .font(.headline)
                 Text(code)
                     .font(.caption.monospaced())
                     .foregroundStyle(.secondary)
+                    .environment(\.layoutDirection, .leftToRight)
             }
             Spacer()
             Button(model.t("cancel", fallback: "Cancel"), role: .destructive) {
@@ -166,6 +196,7 @@ public struct ReceiveView: View {
     }
 
     private func offerCard(
+        isText: Bool,
         headline: String,
         summaryLine: String,
         words: [String],
@@ -181,27 +212,36 @@ public struct ReceiveView: View {
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
 
-            VStack(alignment: .leading, spacing: 4) {
-                Text(model.t("verificationTitle", fallback: "Verification words"))
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                Text(words.joined(separator: " · "))
-                    .font(.headline.monospaced())
-                Text(model.t("verificationHint", fallback: "The other person sees the same four words. If they differ, stop."))
+            if isText {
+                Text(model.t("receiveOfferTextNote", fallback: "The text is shown here, not saved."))
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                HStack(spacing: 8) {
+                    Text(model.destinationDisplayPath)
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Spacer()
+                    Button(model.t("openFolder", fallback: "Open folder")) {
+                        model.chooseDestinationFolderWithPanel()
+                    }
+                    .controlSize(.small)
+                }
             }
-            .padding(12)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 10))
+
+            verificationWordsBox(words: words)
 
             if hasHiddenControls {
                 Label(
-                    model.t("receiveTextHidden", fallback: "Hidden direction or control characters in names are shown as <U+…>."),
+                    model.t("receiveTextHidden", fallback: "The text holds hidden characters, shown as U+…."),
                     systemImage: "exclamationmark.shield"
                 )
                 .font(.caption)
                 .foregroundStyle(.orange)
+                .fixedSize(horizontal: false, vertical: true)
             }
 
             if !names.isEmpty {
@@ -209,6 +249,8 @@ public struct ReceiveView: View {
                     ForEach(names.prefix(10), id: \.self) { item in
                         Text("• \(item)")
                             .font(.callout.monospaced())
+                            .lineLimit(2)
+                            .truncationMode(.middle)
                     }
                     if let more = moreNamesLine {
                         Text(more)
@@ -233,28 +275,55 @@ public struct ReceiveView: View {
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
     }
 
-    private func receivingCard(percent: Int, fractionText: String, words: [String]) -> some View {
+    private func receivingCard(
+        percent: Int,
+        percentText: String,
+        fractionText: String,
+        words: [String]
+    ) -> some View {
         VStack(alignment: .leading, spacing: 14) {
             if !words.isEmpty {
-                Text(words.joined(separator: " · "))
-                    .font(.subheadline.monospaced())
-                    .foregroundStyle(.secondary)
+                verificationWordsBox(words: words)
             }
-            ProgressView(value: Double(percent), total: 100.0) {
-                HStack {
-                    Text(model.t("receiveReceiving", fallback: "Receiving"))
-                    Spacer()
-                    Text(fractionText.isEmpty ? "\(percent)%" : "\(percent)% · \(fractionText)")
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
+
+            HStack(spacing: 12) {
+                KoseMarkView(state: .active, size: 26)
+                ProgressView(value: Double(percent), total: 100.0) {
+                    HStack {
+                        Text(model.t("receiveReceiving", fallback: "Receiving"))
+                        Spacer()
+                        Text(fractionText.isEmpty ? percentText : "\(percentText) · \(fractionText)")
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                    }
                 }
             }
+
             Button(model.t("stop", fallback: "Stop"), role: .destructive) {
-                model.stopActiveTransfer()
+                isStopConfirmPresented = true
             }
         }
         .padding(18)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    private func verificationWordsBox(words: [String]) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(model.t("verificationTitle", fallback: "Verification words"))
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+            Text(words.joined(separator: " · "))
+                .font(.headline.monospaced())
+                .textSelection(.enabled)
+                .environment(\.layoutDirection, .leftToRight)
+            Text(model.t("verificationHint", fallback: "The other person sees the same four words. If they differ, stop."))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 10))
     }
 
     private func completedCard(
@@ -266,31 +335,35 @@ public struct ReceiveView: View {
         textHadHiddenControls: Bool
     ) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            Label(
-                receivedText != nil
-                    ? model.t("receiveTextDone", fallback: "Text received and verified")
-                    : model.t("receiveDone", fallback: "Received and verified"),
-                systemImage: "checkmark.seal.fill"
-            )
-            .font(.title3.weight(.semibold))
-            .foregroundStyle(.green)
+            HStack(spacing: 10) {
+                KoseMarkView(state: .completed, size: 28)
+                Text(
+                    receivedText != nil
+                        ? model.t("receiveTextDone", fallback: "Text received and verified")
+                        : model.t("receiveDone", fallback: "Received and verified")
+                )
+                .font(.title3.weight(.semibold))
+            }
 
             Text(summaryText)
                 .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
 
             if let display = sanitizedText ?? receivedText {
                 if textHadHiddenControls {
                     Label(
-                        model.t("receiveTextHidden", fallback: "The text holds hidden characters, shown as U+…."),
+                        model.t("receiveTextHidden", fallback: "The text holds hidden characters, shown as U+…. Copying gives the text exactly as it came."),
                         systemImage: "exclamationmark.shield"
                     )
                     .font(.caption)
                     .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
                 }
                 if textShortened {
                     Text(model.t("receiveTextShortened", fallback: "Only the beginning of the text is shown. Copy text copies all of it."))
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 ScrollView {
                     Text(display)
@@ -332,14 +405,27 @@ public struct ReceiveView: View {
             Label(headline, systemImage: "exclamationmark.triangle.fill")
                 .font(.headline)
                 .foregroundStyle(.red)
+                .fixedSize(horizontal: false, vertical: true)
             if let cause {
                 Text(cause)
                     .font(.callout)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             DisclosureGroup(model.t("moreInfo", fallback: "Details")) {
-                Text(detail)
-                    .font(.caption.monospaced())
-                    .textSelection(.enabled)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(
+                        model.t(
+                            "technicalDetail",
+                            fallback: "Technical message in English, to include when you report a problem:"
+                        )
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    Text(detail)
+                        .font(.caption.monospaced())
+                        .textSelection(.enabled)
+                        .environment(\.layoutDirection, .leftToRight)
+                }
             }
             Button(model.t("tryAgain", fallback: "Try again")) {
                 model.resetCompletedOrFailed()

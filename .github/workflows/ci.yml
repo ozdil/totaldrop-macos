@@ -63,10 +63,8 @@ jobs:
         run: python3 tools/render-macos-assets.py --check
       - name: Self-test TotalDrop.app bundle verifier
         run: python3 tools/verify-macos-bundle.py --self-test
-      - name: Verify 35-locale Localizable.xcstrings parity
-        run: >-
-          python3 -c 'import json; xc=json.load(open("ui-swiftui-macos/Resources/Localizable.xcstrings"));
-          assert len(xc["strings"]["verificationTitle"]["localizations"]) == 35'
+      - name: Verify 35-locale Localizable.xcstrings parity & ARB security gates
+        run: python3 tools/check-xcstrings-parity.py --check
       - name: Validate packaging shell script syntax & 6 subplatform units
         run: |
           for script in target-*/*.sh; do
