@@ -2,58 +2,80 @@
 # SPDX-FileCopyrightText: 2026 The TotalDrop Contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# ADR 0009 two-stage macOS codesign and notarization script for Apple Silicon:
-# - Without Apple Developer secrets (CI stage 1-4): applies a valid ad-hoc
-#   signature (`codesign -s -`), required by Apple Silicon's kernel policy.
+# ADR 0009 two-stage macOS inside-out codesign and notarization script for Apple Silicon:
+# - Without Apple Developer secrets (CI stage 1-4): applies valid inside-out ad-hoc
+#   signatures (`codesign -s -`), required by Apple Silicon's kernel policy.
 # - With Developer ID + App Store Connect API secrets (CI release stage 5):
-#   signs with Hardened Runtime, submits to Apple Notary Service, and staples.
+#   signs inside-out with Hardened Runtime using direct Developer ID entitlements
+#   (`entitlements-direct.plist` + `FinderShareExtension-entitlements.plist` by default,
+#   avoiding provisioning-profile-only keys that cause `amfid` SIGKILL on direct installs;
+#   set `MACOS_SANDBOX_PROFILE=1` to use `entitlements.plist` with an embedded profile),
+#   submits `.dmg` or `.pkg` to Apple Notary Service, staples, and verifies with `spctl`.
 
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 APP_BUNDLE="${1:-${ROOT_DIR}/dist/arm64/TotalDrop.app}"
-DMG_PATH="${2:-}"
+ARTIFACT_PATH="${2:-}"
 
 EXT_BUNDLE="${APP_BUNDLE}/Contents/PlugIns/FinderShareExtension.appex"
 
+if [[ "${MACOS_SANDBOX_PROFILE:-0}" == "1" ]]; then
+  APP_ENTITLEMENTS="${SCRIPT_DIR}/entitlements.plist"
+  EXT_ENTITLEMENTS="${SCRIPT_DIR}/entitlements.plist"
+else
+  APP_ENTITLEMENTS="${SCRIPT_DIR}/entitlements-direct.plist"
+  EXT_ENTITLEMENTS="${SCRIPT_DIR}/FinderShareExtension-entitlements.plist"
+fi
+
 if [[ -z "${APPLE_DEVELOPER_ID_APPLICATION:-}" ]]; then
-  echo "==> [arm64] Applying ad-hoc signature (ADR 0009 account-free CI mode)"
+  echo "==> [arm64] Applying inside-out ad-hoc signature (ADR 0009 account-free CI mode)"
   if [[ -d "${EXT_BUNDLE}" ]]; then
     codesign --force --sign - "${EXT_BUNDLE}"
+    codesign --verify --strict --verbose=2 "${EXT_BUNDLE}"
   fi
-  codesign --force --deep --sign - "${APP_BUNDLE}"
+  codesign --force --sign - "${APP_BUNDLE}"
   codesign --verify --deep --strict --verbose=2 "${APP_BUNDLE}"
   exit 0
 fi
 
-echo "==> [arm64] Signing with Developer ID Application + Hardened Runtime"
+echo "==> [arm64] Signing inside-out with Developer ID Application + Hardened Runtime"
 if [[ -d "${EXT_BUNDLE}" ]]; then
   codesign \
     --force \
     --options runtime \
     --timestamp \
-    --entitlements "${SCRIPT_DIR}/entitlements.plist" \
+    --entitlements "${EXT_ENTITLEMENTS}" \
     --sign "${APPLE_DEVELOPER_ID_APPLICATION}" \
     "${EXT_BUNDLE}"
+  codesign --verify --strict --verbose=2 "${EXT_BUNDLE}"
 fi
 codesign \
   --force \
   --options runtime \
   --timestamp \
-  --entitlements "${SCRIPT_DIR}/entitlements.plist" \
+  --entitlements "${APP_ENTITLEMENTS}" \
   --sign "${APPLE_DEVELOPER_ID_APPLICATION}" \
   "${APP_BUNDLE}"
 
 codesign --verify --deep --strict --verbose=2 "${APP_BUNDLE}"
 
-if [[ -n "${DMG_PATH}" && -n "${APPLE_ASC_KEY_ID:-}" && -n "${APPLE_ASC_ISSUER_ID:-}" && -n "${APPLE_ASC_KEY_PATH:-}" ]]; then
-  echo "==> [arm64] Submitting ${DMG_PATH} to Apple Notary Service"
-  xcrun notarytool submit "${DMG_PATH}" \
+if [[ -n "${ARTIFACT_PATH}" && -n "${APPLE_ASC_KEY_ID:-}" && -n "${APPLE_ASC_ISSUER_ID:-}" && -n "${APPLE_ASC_KEY_PATH:-}" ]]; then
+  echo "==> [arm64] Submitting ${ARTIFACT_PATH} to Apple Notary Service"
+  xcrun notarytool submit "${ARTIFACT_PATH}" \
     --key "${APPLE_ASC_KEY_PATH}" \
     --key-id "${APPLE_ASC_KEY_ID}" \
     --issuer "${APPLE_ASC_ISSUER_ID}" \
     --wait
-  xcrun stapler staple "${DMG_PATH}"
-  spctl --assess --type open --context context:primary-signature --verbose "${DMG_PATH}"
+  xcrun stapler staple "${ARTIFACT_PATH}"
+  xcrun stapler validate "${ARTIFACT_PATH}"
+  case "${ARTIFACT_PATH}" in
+    *.pkg)
+      spctl --assess --type install --verbose "${ARTIFACT_PATH}"
+      ;;
+    *)
+      spctl --assess --type open --context context:primary-signature --verbose "${ARTIFACT_PATH}"
+      ;;
+  esac
 fi

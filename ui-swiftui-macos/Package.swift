@@ -15,9 +15,8 @@ let package = Package(
             name: "TotalDropMac",
             targets: ["TotalDropMac"]
         ),
-        .library(
+        .executable(
             name: "FinderShareExtension",
-            type: .dynamic,
             targets: ["FinderShareExtension"]
         ),
     ],
@@ -37,6 +36,7 @@ let package = Package(
             linkerSettings: [
                 .linkedFramework("AppKit"),
                 .linkedFramework("SwiftUI"),
+                .linkedFramework("UserNotifications"),
                 .linkedFramework("IOKit"),
                 .linkedFramework("Vision"),
                 .linkedFramework("CoreImage"),
@@ -46,16 +46,21 @@ let package = Package(
                 .linkedFramework("CoreFoundation"),
             ]
         ),
-        .target(
+        .executableTarget(
             name: "FinderShareExtension",
+            dependencies: ["CTotalDropMacFFI"],
             path: "Sources/FinderShareExtension",
             swiftSettings: [
                 .swiftLanguageMode(.v6),
             ],
             linkerSettings: [
+                .linkedFramework("Foundation"),
                 .linkedFramework("AppKit"),
                 .linkedFramework("SwiftUI"),
                 .linkedFramework("UniformTypeIdentifiers"),
+                .linkedFramework("Security"),
+                .linkedFramework("SystemConfiguration"),
+                .linkedFramework("CoreFoundation"),
             ]
         ),
         .testTarget(

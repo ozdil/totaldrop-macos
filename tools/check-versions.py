@@ -16,6 +16,7 @@ Enforces single-source parity across:
 
 from __future__ import annotations
 
+import plistlib
 import re
 import sys
 import tomllib
@@ -80,10 +81,43 @@ def main() -> int:
     if rust_hdr.read_bytes() != swift_hdr.read_bytes():
         fail("totaldrop_macos_ffi.h drifted between crates/totaldrop-macos-ffi and ui-swiftui-macos")
 
-    # 3. Info.plist & FinderShareExtension-Info.plist separate short version vs numeric build
+    # 3. Info.plist, FinderShareExtension-Info.plist & Developer ID direct entitlements hygiene
     for plist_rel in ("target-arm64/Info.plist", "target-arm64/FinderShareExtension-Info.plist"):
         check_contains(plist_rel, "<string>@VERSION@</string>", "@VERSION@ placeholder")
         check_contains(plist_rel, "<string>@BUILD_NUMBER@</string>", "@BUILD_NUMBER@ placeholder")
+    check_contains(
+        "target-arm64/FinderShareExtension-Info.plist",
+        "<string>FinderShareExtension</string>",
+        "real MH_EXECUTE FinderShareExtension executable",
+    )
+    check_contains(
+        "target-arm64/Info.plist",
+        "<key>NSLocalNetworkUsageDescription</key>",
+        "macOS 15 Local Network privacy usage description",
+    )
+
+    forbidden_direct_entitlements = (
+        "com.apple.developer.",
+        "com.apple.security.application-groups",
+        "keychain-access-groups",
+        "com.apple.security.app-sandbox",
+    )
+    for ent_rel in (
+        "target-arm64/entitlements-direct.plist",
+        "target-arm64/FinderShareExtension-entitlements.plist",
+    ):
+        ent_path = REPO_ROOT / ent_rel
+        if not ent_path.is_file():
+            fail(f"missing {ent_rel}")
+        ent_data = plistlib.loads(ent_path.read_bytes())
+        if not isinstance(ent_data, dict):
+            fail(f"{ent_rel}: root must be a plist <dict>")
+        for key in ent_data:
+            if any(key.startswith(prefix) for prefix in forbidden_direct_entitlements):
+                fail(
+                    f"{ent_rel}: restricted entitlement {key!r} causes amfid SIGKILL "
+                    "on Developer ID installs without an embedded provisioning profile"
+                )
 
     # 4. Target build, DMG, and Homebrew Cask scripts
     for script_rel in (

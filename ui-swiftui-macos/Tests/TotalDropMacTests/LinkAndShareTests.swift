@@ -137,6 +137,74 @@ final class MockSessionBridge: MacBridgeProtocol, @unchecked Sendable {
         )
     }
 
+    func encodeHandoff(
+        kind: String,
+        items: [String],
+        text: String?,
+        url: String?,
+        nowUnixSecs: UInt64
+    ) -> RustEncodedHandoff? {
+        live.encodeHandoff(
+            kind: kind,
+            items: items,
+            text: text,
+            url: url,
+            nowUnixSecs: nowUnixSecs
+        )
+    }
+
+    func ingestHandoff(
+        envelopeJson: String,
+        activity: String,
+        nowUnixSecs: UInt64,
+        verifyOnDisk: Bool,
+        preferredLanguages: [String],
+        numericLocale: String?
+    ) -> RustIngestedHandoff? {
+        live.ingestHandoff(
+            envelopeJson: envelopeJson,
+            activity: activity,
+            nowUnixSecs: nowUnixSecs,
+            verifyOnDisk: verifyOnDisk,
+            preferredLanguages: preferredLanguages,
+            numericLocale: numericLocale
+        )
+    }
+
+    func planNotification(
+        eventKind: String,
+        isSender: Bool,
+        isText: Bool,
+        headline: String?,
+        summary: String?,
+        appIsActive: Bool,
+        preferredLanguages: [String],
+        numericLocale: String?
+    ) -> RustNotificationPlan? {
+        live.planNotification(
+            eventKind: eventKind,
+            isSender: isSender,
+            isText: isText,
+            headline: headline,
+            summary: summary,
+            appIsActive: appIsActive,
+            preferredLanguages: preferredLanguages,
+            numericLocale: numericLocale
+        )
+    }
+
+    func lifecyclePolicy(
+        phase: String,
+        preferredLanguages: [String],
+        numericLocale: String?
+    ) -> RustLifecyclePolicy? {
+        live.lifecyclePolicy(
+            phase: phase,
+            preferredLanguages: preferredLanguages,
+            numericLocale: numericLocale
+        )
+    }
+
     func startSendFiles(
         paths: [String],
         config: RustTransferConfig,
@@ -616,5 +684,280 @@ struct LinkAndShareTests {
         model.addSharedFileURLs([remoteOne, localFile], verifyOnDisk: false)
         #expect(model.selectedFiles == [localFile])
         #expect(model.transientBanner != nil)
+    }
+
+    @Test("Handoff store writes 0600 single-use files and enforces Rust TTL, text, and busy guards")
+    @MainActor
+    func handoffStoreAtomicPermissionsAndRustRouting() throws {
+        let store = makeIsolatedStore()
+        defer { store.resetAll() }
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .resolvingSymlinksInPath()
+            .appendingPathComponent("totaldrop-handoff-test-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let handoffFile = tempDir.appendingPathComponent("handoff.json", isDirectory: false)
+        let handoffStore = MacHandoffStore(fileURL: handoffFile, appGroupSuite: nil)
+        let mock = MockSessionBridge()
+        let model = MacAppModel(
+            bridge: mock,
+            settingsStore: store,
+            handoffStore: handoffStore,
+            notificationService: MacNotificationService(bridge: mock, isAppBundleRuntime: false),
+            isAppForegroundProvider: { false },
+            preferredLanguages: ["en-US"],
+            numericLocale: "en_US"
+        )
+
+        let now: UInt64 = 1_760_000_500
+        let encodedFiles = try #require(
+            mock.encodeHandoff(
+                kind: "files",
+                items: [
+                    "file:///Users/ada/A/Cafe%CC%81.pdf",
+                    "file:///Users/ada/B/caf%C3%A9.pdf",
+                ],
+                text: nil,
+                url: nil,
+                nowUnixSecs: now
+            )
+        )
+        #expect(encodedFiles.ok)
+        let rawEnvelope = try #require(encodedFiles.envelopeJson)
+        #expect(handoffStore.writeEnvelope(rawEnvelope))
+
+        // Verify strict owner-only 0600 permissions on handoff.json.
+        let attrs = try FileManager.default.attributesOfItem(atPath: handoffFile.path)
+        let perms = (attrs[.posixPermissions] as? NSNumber)?.intValue
+        #expect(perms == 0o600)
+
+        // Single-use consumption deletes handoff.json and applies Rust APFS NFD deduplication.
+        model.ingestPendingFinderShareHandoff(nowUnixSecs: now + 5, verifyOnDisk: false)
+        #expect(!FileManager.default.fileExists(atPath: handoffFile.path))
+        #expect(model.selectedTab == .send)
+        #expect(!model.sendTextMode)
+        #expect(model.selectedFiles.count == 1)
+        #expect(model.transientBanner != nil)
+
+        // Expired handoff envelope (> 120s TTL) is discarded without modifying state.
+        #expect(handoffStore.writeEnvelope(rawEnvelope))
+        model.clearSelectedFiles()
+        model.transientBanner = nil
+        model.ingestPendingFinderShareHandoff(nowUnixSecs: now + 300, verifyOnDisk: false)
+        #expect(model.selectedFiles.isEmpty)
+        #expect(model.transientBanner == nil)
+
+        // External text handoff via Services switches cleanly to Send Text mode and flags Bidi.
+        model.handleExternalSharedText("hello\u{202E}service")
+        #expect(model.selectedTab == .send)
+        #expect(model.sendTextMode)
+        #expect(model.textPayload == "hello\u{202E}service")
+        #expect(model.sendTextCheck?.hasHiddenControls == true)
+
+        // Busy session preserves active transfer and surfaces localized shareBusy notice.
+        model.beginSend()
+        #expect(model.phase.isBusy)
+        model.handleExternalSharedText("should-not-overwrite")
+        #expect(model.textPayload == "hello\u{202E}service")
+        #expect(model.transientBanner != nil)
+        model.stopActiveTransfer()
+    }
+
+    @Test("Notification service suppresses foreground, never leaks plaintext or technical errors, and sanitizes Bidi")
+    @MainActor
+    func privacyHardenedBackgroundNotifications() throws {
+        @MainActor
+        final class PlanRecorder {
+            var plans: [RustNotificationPlan] = []
+            var appIsForeground: Bool = true
+        }
+
+        let store = makeIsolatedStore()
+        defer { store.resetAll() }
+        let mock = MockSessionBridge()
+        let recorder = PlanRecorder()
+        let notifService = MacNotificationService(
+            bridge: mock,
+            isAppBundleRuntime: false,
+            onPlanEvaluated: { plan in
+                recorder.plans.append(plan)
+            }
+        )
+        let model = MacAppModel(
+            bridge: mock,
+            settingsStore: store,
+            notificationService: notifService,
+            isAppForegroundProvider: { recorder.appIsForeground },
+            preferredLanguages: ["en-US"],
+            numericLocale: "en_US"
+        )
+
+        // 1. Foreground app suppresses notifications completely.
+        recorder.appIsForeground = true
+        model.receiveInputCode = "7-harbor-rocket"
+        model.startReceiveConnection()
+        model.applySessionEvent(
+            .offerReady(
+                files: 1,
+                dirs: 0,
+                totalBytes: 512,
+                formattedSize: "512 B",
+                isText: false,
+                headline: "Incoming files",
+                summaryLine: "invoice\u{202E}fdp.app · 512 B",
+                topLevelNames: ["invoice<U+202E>fdp.app"],
+                remainingNames: 0,
+                moreNamesLine: nil,
+                hasHiddenControls: true,
+                verificationWords: ["able", "acid", "aged", "also"],
+                joinedWordsLtr: "\u{2066}able · acid · aged · also\u{2069}"
+            )
+        )
+        #expect(recorder.plans.count == 1)
+        #expect(recorder.plans[0].shouldDeliver == false)
+
+        // 2. Background received text NEVER leaks secret plaintext into Notification Center.
+        recorder.appIsForeground = false
+        model.applySessionEvent(
+            .done(
+                filesOk: 1,
+                filesFailed: 0,
+                bytes: 32,
+                formattedBytes: "32 B",
+                summaryText: "Text received and verified",
+                isText: true,
+                savedTo: nil,
+                placed: [],
+                receivedText: "TOP_SECRET_PASSPHRASE_999",
+                sanitizedText: "TOP_SECRET_PASSPHRASE_999",
+                textShortened: false,
+                textHadHiddenControls: false
+            )
+        )
+        #expect(recorder.plans.count == 2)
+        #expect(recorder.plans[1].shouldDeliver == true)
+        #expect(recorder.plans[1].identifier == "totaldrop.mac.done")
+        #expect(!recorder.plans[1].body.contains("TOP_SECRET_PASSPHRASE"))
+        #expect(!recorder.plans[1].title.contains("TOP_SECRET_PASSPHRASE"))
+
+        // 3. Background failure NEVER leaks English technical detail.
+        model.receiveInputCode = "7-harbor-rocket"
+        model.startReceiveConnection()
+        model.applySessionEvent(
+            .failed(
+                headlineKey: "errorOther",
+                headline: "Something went wrong.",
+                cause: nil,
+                technicalDetail: "QUIC_INTERNAL_SOCKET_PANIC_42"
+            )
+        )
+        #expect(recorder.plans.count == 3)
+        #expect(recorder.plans[2].shouldDeliver == true)
+        #expect(recorder.plans[2].identifier == "totaldrop.mac.failed")
+        #expect(!recorder.plans[2].body.contains("QUIC_INTERNAL_SOCKET_PANIC_42"))
+
+        // 4. Background file offer sanitizes Bidi spoofing in notification body.
+        model.receiveInputCode = "7-harbor-rocket"
+        model.startReceiveConnection()
+        model.applySessionEvent(
+            .offerReady(
+                files: 1,
+                dirs: 0,
+                totalBytes: 512,
+                formattedSize: "512 B",
+                isText: false,
+                headline: "Incoming files",
+                summaryLine: "invoice\u{202E}fdp.app · 512 B",
+                topLevelNames: ["invoice<U+202E>fdp.app"],
+                remainingNames: 0,
+                moreNamesLine: nil,
+                hasHiddenControls: true,
+                verificationWords: ["able", "acid", "aged", "also"],
+                joinedWordsLtr: "\u{2066}able · acid · aged · also\u{2069}"
+            )
+        )
+        #expect(recorder.plans.count == 4)
+        #expect(recorder.plans[3].shouldDeliver == true)
+        #expect(recorder.plans[3].body.contains("<U+202E>"))
+        model.stopActiveTransfer()
+    }
+
+    @Test("Rust lifecycle policy enforces keep-awake and quit confirmation across all 9 phases")
+    @MainActor
+    func rustLifecyclePolicyAllPhases() {
+        let store = makeIsolatedStore()
+        defer { store.resetAll() }
+        let mock = MockSessionBridge()
+        let model = MacAppModel(
+            bridge: mock,
+            settingsStore: store,
+            notificationService: MacNotificationService(bridge: mock, isAppBundleRuntime: false),
+            isAppForegroundProvider: { true },
+            preferredLanguages: ["en-US"],
+            numericLocale: "en_US"
+        )
+
+        let activePhases: [MacTransferPhase] = [
+            .preparing,
+            .waitingForReceiver(code: "7-harbor-rocket", universalLink: "https://totaldrop.app/r#7-harbor-rocket", shareMessage: "Code"),
+            .waitingForAccept(words: ["able", "acid", "aged", "also"]),
+            .connecting(code: "7-harbor-rocket"),
+            .offerPending(
+                files: 1,
+                dirs: 0,
+                totalBytes: 100,
+                formattedSize: "100 B",
+                isText: false,
+                headline: "Incoming files",
+                summaryLine: "1 file",
+                words: ["able", "acid", "aged", "also"],
+                topLevelNames: ["a.txt"],
+                moreNamesLine: nil,
+                hasHiddenControls: false
+            ),
+            .transferring(
+                doneBytes: 50,
+                totalBytes: 100,
+                percent: 50,
+                percentText: "50%",
+                fractionText: "50 B / 100 B",
+                menuBarLabel: "50%",
+                words: ["able", "acid", "aged", "also"]
+            ),
+        ]
+
+        for active in activePhases {
+            model.phase = active
+            let policy = model.evaluateLifecyclePolicy()
+            #expect(policy.ok)
+            #expect(policy.holdWakeLock)
+            #expect(policy.confirmOnQuit)
+            #expect(policy.quitTitle != nil)
+            #expect(policy.keepGoingLabel != nil)
+            #expect(policy.stopLabel != nil)
+        }
+
+        let idlePhases: [MacTransferPhase] = [
+            .idle,
+            .completed(
+                summaryText: "Done",
+                savedFolder: nil,
+                receivedText: nil,
+                sanitizedText: nil,
+                textShortened: false,
+                textHadHiddenControls: false
+            ),
+            .failed(headline: "Failed", cause: nil, technicalDetail: ""),
+        ]
+
+        for idle in idlePhases {
+            model.phase = idle
+            let policy = model.evaluateLifecyclePolicy()
+            #expect(policy.ok)
+            #expect(!policy.holdWakeLock)
+            #expect(!policy.confirmOnQuit)
+            #expect(policy.quitTitle == nil)
+        }
     }
 }

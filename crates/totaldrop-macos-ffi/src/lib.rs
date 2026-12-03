@@ -28,11 +28,12 @@ use std::ptr;
 
 use serde::Serialize;
 use totaldrop_macos_bridge::{
-    CUSTOM_SCHEME_PREFIX, FinderSkipReason, MacLinkOutcome, MacLocalizationBundle,
-    MacTransferConfig, UNIVERSAL_LINK_PREFIX, WindowActivity, format_selection_summary,
-    format_transfer_progress, handle_macos_open_url, inspect_send_text,
-    supported_locale_descriptors, validate_destination_path, validate_finder_file_urls,
-    validate_transfer_config,
+    CUSTOM_SCHEME_PREFIX, FinderSkipReason, MacHandoffKind, MacHandoffOutcome, MacLinkOutcome,
+    MacLocalizationBundle, MacNotificationEventKind, MacTransferConfig, UNIVERSAL_LINK_PREFIX,
+    WindowActivity, encode_handoff_envelope, evaluate_lifecycle_policy, format_selection_summary,
+    format_transfer_progress, handle_macos_open_url, ingest_handoff_envelope, inspect_send_text,
+    plan_macos_notification, supported_locale_descriptors, validate_destination_path,
+    validate_finder_file_urls, validate_transfer_config,
 };
 use totaldrop_proto::TransferCode;
 
@@ -223,6 +224,62 @@ struct SendTextCheckDto {
     hidden_controls_message: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     shortened_message: Option<String>,
+}
+
+#[derive(Serialize)]
+struct EncodedHandoffDto {
+    ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    envelope_json: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<&'static str>,
+}
+
+#[derive(Serialize)]
+struct IngestedHandoffDto {
+    ok: bool,
+    outcome: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    message: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    batch: Option<FinderBatchDto>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    text_check: Option<SendTextCheckDto>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    display_code: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    canonical_code: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    universal_link: Option<String>,
+}
+
+#[derive(Serialize)]
+struct NotificationPlanDto {
+    ok: bool,
+    should_deliver: bool,
+    identifier: &'static str,
+    title: String,
+    body: String,
+}
+
+#[derive(Serialize)]
+struct LifecyclePolicyDto {
+    ok: bool,
+    hold_wake_lock: bool,
+    wake_lock_reason: String,
+    confirm_on_quit: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    quit_title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    quit_body: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    keep_going_label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stop_label: Option<String>,
 }
 
 fn into_c_string_ptr(mut text: String) -> *mut c_char {
@@ -968,6 +1025,352 @@ pub unsafe extern "C" fn totaldrop_mac_inspect_send_text_json(
             too_long_message: check.too_long_message,
             hidden_controls_message: check.hidden_controls_message,
             shortened_message: check.shortened_message,
+        };
+        serialize_or_error(&dto)
+    })
+}
+
+/// Encodes a bounded, versioned JSON handoff envelope (`"files"`, `"text"`, or `"url"`)
+/// for `FinderShareExtension`, macOS Services, or Dock drops.
+///
+/// The returned pointer must be freed with [`totaldrop_mac_string_free`].
+///
+/// # Safety
+///
+/// Each non-null pointer must point to a valid NUL-terminated C string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn totaldrop_mac_encode_handoff_json(
+    kind: *const c_char,
+    items_json: *const c_char,
+    text: *const c_char,
+    url: *const c_char,
+    now_unix_secs: u64,
+) -> *mut c_char {
+    guard_ffi_json(|| {
+        // SAFETY: Forwarded from this function's safety contract.
+        let kind_opt = match unsafe { read_optional_c_str(kind) } {
+            Ok(v) => v,
+            Err(msg) => return error_json("invalid_utf8", Some("errorOther"), msg),
+        };
+        let Some(parsed_kind) = kind_opt.and_then(MacHandoffKind::parse) else {
+            return serialize_or_error(&EncodedHandoffDto {
+                ok: false,
+                envelope_json: None,
+                reason: Some("unknown_kind"),
+            });
+        };
+        // SAFETY: Forwarded from this function's safety contract.
+        let items_opt = match unsafe { read_optional_c_str(items_json) } {
+            Ok(v) => v,
+            Err(msg) => return error_json("invalid_utf8", Some("errorOther"), msg),
+        };
+        let items: Vec<String> = match items_opt.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(raw) => match serde_json::from_str::<Vec<String>>(raw) {
+                Ok(list) => list,
+                Err(_) => {
+                    return serialize_or_error(&EncodedHandoffDto {
+                        ok: false,
+                        envelope_json: None,
+                        reason: Some("invalid_items_json"),
+                    });
+                }
+            },
+            None => Vec::new(),
+        };
+        // SAFETY: Forwarded from this function's safety contract.
+        let text_opt = match unsafe { read_optional_c_str(text) } {
+            Ok(v) => v,
+            Err(msg) => return error_json("invalid_utf8", Some("errorOther"), msg),
+        };
+        // SAFETY: Forwarded from this function's safety contract.
+        let url_opt = match unsafe { read_optional_c_str(url) } {
+            Ok(v) => v,
+            Err(msg) => return error_json("invalid_utf8", Some("errorOther"), msg),
+        };
+
+        match encode_handoff_envelope(parsed_kind, &items, text_opt, url_opt, now_unix_secs) {
+            Ok(envelope) => serialize_or_error(&EncodedHandoffDto {
+                ok: true,
+                envelope_json: Some(envelope),
+                reason: None,
+            }),
+            Err(reason) => serialize_or_error(&EncodedHandoffDto {
+                ok: false,
+                envelope_json: None,
+                reason: Some(reason),
+            }),
+        }
+    })
+}
+
+/// Validates and routes a bounded, TTL-checked handoff envelope strictly in Rust.
+///
+/// The returned pointer must be freed with [`totaldrop_mac_string_free`].
+///
+/// # Safety
+///
+/// Each non-null pointer must point to a valid NUL-terminated C string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn totaldrop_mac_ingest_handoff_json(
+    envelope_json: *const c_char,
+    activity: *const c_char,
+    now_unix_secs: u64,
+    verify_on_disk: bool,
+    preferred_langs_json: *const c_char,
+    numeric_locale: *const c_char,
+) -> *mut c_char {
+    guard_ffi_json(|| {
+        // SAFETY: Forwarded from this function's safety contract.
+        let env_opt = match unsafe { read_optional_c_str(envelope_json) } {
+            Ok(v) => v,
+            Err(msg) => return error_json("invalid_utf8", Some("errorOther"), msg),
+        };
+        // SAFETY: Forwarded from this function's safety contract.
+        let act = match unsafe { read_optional_c_str(activity) } {
+            Ok(v) => parse_activity(v),
+            Err(msg) => return error_json("invalid_utf8", Some("errorOther"), msg),
+        };
+        // SAFETY: Forwarded from this function's safety contract.
+        let langs = match unsafe { read_optional_c_str(preferred_langs_json) } {
+            Ok(v) => v,
+            Err(msg) => return error_json("invalid_utf8", Some("errorOther"), msg),
+        };
+        // SAFETY: Forwarded from this function's safety contract.
+        let numeric = match unsafe { read_optional_c_str(numeric_locale) } {
+            Ok(v) => v,
+            Err(msg) => return error_json("invalid_utf8", Some("errorOther"), msg),
+        };
+        let bundle = build_bundle(langs, numeric);
+        let raw_env = env_opt.unwrap_or_default();
+
+        let dto =
+            match ingest_handoff_envelope(raw_env, act, now_unix_secs, verify_on_disk, &bundle) {
+                MacHandoffOutcome::OpenSendFiles { batch } => IngestedHandoffDto {
+                    ok: true,
+                    outcome: "open_send_files",
+                    reason: None,
+                    message: batch.notice.clone(),
+                    batch: Some(FinderBatchDto {
+                        ok: true,
+                        busy: batch.busy,
+                        accepted: batch
+                            .accepted
+                            .into_iter()
+                            .map(|item| FinderItemDto {
+                                path: item.path.to_string_lossy().into_owned(),
+                                normalized_name: item.normalized_name,
+                                collision_key: item.collision_key,
+                                is_directory: item.is_directory,
+                                byte_size: item.byte_size,
+                            })
+                            .collect(),
+                        skipped: batch
+                            .skipped
+                            .into_iter()
+                            .map(|(raw_url, reason)| FinderSkippedDto {
+                                raw_url: totaldrop_l10n::reveal_controls(&raw_url),
+                                reason: skip_reason_str(&reason),
+                            })
+                            .collect(),
+                        total_bytes: batch.total_bytes,
+                        summary_text: batch.summary_text,
+                        notice: batch.notice,
+                    }),
+                    text: None,
+                    text_check: None,
+                    display_code: None,
+                    canonical_code: None,
+                    universal_link: None,
+                },
+                MacHandoffOutcome::OpenSendText { text, check } => IngestedHandoffDto {
+                    ok: true,
+                    outcome: "open_send_text",
+                    reason: None,
+                    message: check.hidden_controls_message.clone(),
+                    batch: None,
+                    text: Some(text),
+                    text_check: Some(SendTextCheckDto {
+                        ok: check.ok,
+                        byte_len: check.byte_len,
+                        max_bytes: check.max_bytes,
+                        too_long: check.too_long,
+                        has_hidden_controls: check.has_hidden_controls,
+                        shortened_preview: check.shortened_preview,
+                        too_long_message: check.too_long_message,
+                        hidden_controls_message: check.hidden_controls_message,
+                        shortened_message: check.shortened_message,
+                    }),
+                    display_code: None,
+                    canonical_code: None,
+                    universal_link: None,
+                },
+                MacHandoffOutcome::OpenReceive {
+                    display_code,
+                    canonical_code,
+                    universal_link,
+                } => IngestedHandoffDto {
+                    ok: true,
+                    outcome: "open_receive",
+                    reason: None,
+                    message: None,
+                    batch: None,
+                    text: None,
+                    text_check: None,
+                    display_code: Some(display_code),
+                    canonical_code: Some(canonical_code),
+                    universal_link: Some(universal_link),
+                },
+                MacHandoffOutcome::Busy { message } => IngestedHandoffDto {
+                    ok: true,
+                    outcome: "busy",
+                    reason: Some("busy"),
+                    message: Some(message),
+                    batch: None,
+                    text: None,
+                    text_check: None,
+                    display_code: None,
+                    canonical_code: None,
+                    universal_link: None,
+                },
+                MacHandoffOutcome::Expired => IngestedHandoffDto {
+                    ok: false,
+                    outcome: "expired",
+                    reason: Some("expired"),
+                    message: None,
+                    batch: None,
+                    text: None,
+                    text_check: None,
+                    display_code: None,
+                    canonical_code: None,
+                    universal_link: None,
+                },
+                MacHandoffOutcome::Rejected { reason, message } => IngestedHandoffDto {
+                    ok: false,
+                    outcome: "rejected",
+                    reason: Some(reason),
+                    message,
+                    batch: None,
+                    text: None,
+                    text_check: None,
+                    display_code: None,
+                    canonical_code: None,
+                    universal_link: None,
+                },
+            };
+        serialize_or_error(&dto)
+    })
+}
+
+/// Plans a privacy-hardened macOS `UNUserNotificationCenter` notification
+/// strictly in Rust (background-only, zero plaintext or technical error leakage).
+///
+/// The returned pointer must be freed with [`totaldrop_mac_string_free`].
+///
+/// # Safety
+///
+/// Each non-null pointer must point to a valid NUL-terminated C string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn totaldrop_mac_plan_notification_json(
+    event_kind: *const c_char,
+    is_sender: bool,
+    is_text: bool,
+    headline: *const c_char,
+    summary: *const c_char,
+    app_is_active: bool,
+    preferred_langs_json: *const c_char,
+    numeric_locale: *const c_char,
+) -> *mut c_char {
+    guard_ffi_json(|| {
+        // SAFETY: Forwarded from this function's safety contract.
+        let kind_opt = match unsafe { read_optional_c_str(event_kind) } {
+            Ok(v) => v,
+            Err(msg) => return error_json("invalid_utf8", Some("errorOther"), msg),
+        };
+        // SAFETY: Forwarded from this function's safety contract.
+        let headline_opt = match unsafe { read_optional_c_str(headline) } {
+            Ok(v) => v,
+            Err(msg) => return error_json("invalid_utf8", Some("errorOther"), msg),
+        };
+        // SAFETY: Forwarded from this function's safety contract.
+        let summary_opt = match unsafe { read_optional_c_str(summary) } {
+            Ok(v) => v,
+            Err(msg) => return error_json("invalid_utf8", Some("errorOther"), msg),
+        };
+        // SAFETY: Forwarded from this function's safety contract.
+        let langs = match unsafe { read_optional_c_str(preferred_langs_json) } {
+            Ok(v) => v,
+            Err(msg) => return error_json("invalid_utf8", Some("errorOther"), msg),
+        };
+        // SAFETY: Forwarded from this function's safety contract.
+        let numeric = match unsafe { read_optional_c_str(numeric_locale) } {
+            Ok(v) => v,
+            Err(msg) => return error_json("invalid_utf8", Some("errorOther"), msg),
+        };
+        let bundle = build_bundle(langs, numeric);
+        let parsed_kind = kind_opt
+            .map(MacNotificationEventKind::parse)
+            .unwrap_or(MacNotificationEventKind::Other);
+        let plan = plan_macos_notification(
+            parsed_kind,
+            is_sender,
+            is_text,
+            headline_opt,
+            summary_opt,
+            app_is_active,
+            &bundle,
+        );
+        let dto = NotificationPlanDto {
+            ok: true,
+            should_deliver: plan.should_deliver,
+            identifier: plan.identifier,
+            title: plan.title,
+            body: plan.body,
+        };
+        serialize_or_error(&dto)
+    })
+}
+
+/// Evaluates macOS keep-awake (`IOPMAssertion`) and graceful quit confirmation
+/// policy strictly in Rust.
+///
+/// The returned pointer must be freed with [`totaldrop_mac_string_free`].
+///
+/// # Safety
+///
+/// Each non-null pointer must point to a valid NUL-terminated C string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn totaldrop_mac_lifecycle_policy_json(
+    phase: *const c_char,
+    preferred_langs_json: *const c_char,
+    numeric_locale: *const c_char,
+) -> *mut c_char {
+    guard_ffi_json(|| {
+        // SAFETY: Forwarded from this function's safety contract.
+        let phase_opt = match unsafe { read_optional_c_str(phase) } {
+            Ok(v) => v,
+            Err(msg) => return error_json("invalid_utf8", Some("errorOther"), msg),
+        };
+        // SAFETY: Forwarded from this function's safety contract.
+        let langs = match unsafe { read_optional_c_str(preferred_langs_json) } {
+            Ok(v) => v,
+            Err(msg) => return error_json("invalid_utf8", Some("errorOther"), msg),
+        };
+        // SAFETY: Forwarded from this function's safety contract.
+        let numeric = match unsafe { read_optional_c_str(numeric_locale) } {
+            Ok(v) => v,
+            Err(msg) => return error_json("invalid_utf8", Some("errorOther"), msg),
+        };
+        let bundle = build_bundle(langs, numeric);
+        let policy = evaluate_lifecycle_policy(phase_opt.unwrap_or("idle"), &bundle);
+        let dto = LifecyclePolicyDto {
+            ok: true,
+            hold_wake_lock: policy.hold_wake_lock,
+            wake_lock_reason: policy.wake_lock_reason,
+            confirm_on_quit: policy.confirm_on_quit,
+            quit_title: policy.quit_title,
+            quit_body: policy.quit_body,
+            keep_going_label: policy.keep_going_label,
+            stop_label: policy.stop_label,
         };
         serialize_or_error(&dto)
     })
@@ -1832,5 +2235,102 @@ mod tests {
             },
             0
         );
+    }
+
+    #[test]
+    fn m3_handoff_notification_and_lifecycle_ffi_contract() {
+        let items_json = json!([
+            "file:///Users/ada/A/Cafe%CC%81.pdf",
+            "file:///Users/ada/B/caf%C3%A9.pdf"
+        ])
+        .to_string();
+        let encoded = take_json(unsafe {
+            totaldrop_mac_encode_handoff_json(
+                cstr("files").as_ptr(),
+                cstr(&items_json).as_ptr(),
+                ptr::null(),
+                ptr::null(),
+                1_760_000_000,
+            )
+        });
+        assert_eq!(encoded["ok"], true);
+        let env_str = encoded["envelope_json"].as_str().unwrap();
+
+        let ingested = take_json(unsafe {
+            totaldrop_mac_ingest_handoff_json(
+                cstr(env_str).as_ptr(),
+                cstr("idle").as_ptr(),
+                1_760_000_010,
+                false,
+                cstr("[\"en-US\"]").as_ptr(),
+                cstr("en_US").as_ptr(),
+            )
+        });
+        assert_eq!(ingested["ok"], true);
+        assert_eq!(ingested["outcome"], "open_send_files");
+        assert_eq!(ingested["batch"]["accepted"].as_array().unwrap().len(), 1);
+
+        let expired = take_json(unsafe {
+            totaldrop_mac_ingest_handoff_json(
+                cstr(env_str).as_ptr(),
+                cstr("idle").as_ptr(),
+                1_760_000_500,
+                false,
+                cstr("[\"en-US\"]").as_ptr(),
+                cstr("en_US").as_ptr(),
+            )
+        });
+        assert_eq!(expired["ok"], false);
+        assert_eq!(expired["outcome"], "expired");
+
+        let fg_notice = take_json(unsafe {
+            totaldrop_mac_plan_notification_json(
+                cstr("done").as_ptr(),
+                false,
+                false,
+                ptr::null(),
+                cstr("Saved to TotalDrop").as_ptr(),
+                true,
+                cstr("[\"en-US\"]").as_ptr(),
+                cstr("en_US").as_ptr(),
+            )
+        });
+        assert_eq!(fg_notice["should_deliver"], false);
+
+        let bg_notice = take_json(unsafe {
+            totaldrop_mac_plan_notification_json(
+                cstr("offer_ready").as_ptr(),
+                false,
+                false,
+                ptr::null(),
+                cstr("file\u{202E}fdp.app · 4 kB").as_ptr(),
+                false,
+                cstr("[\"en-US\"]").as_ptr(),
+                cstr("en_US").as_ptr(),
+            )
+        });
+        assert_eq!(bg_notice["should_deliver"], true);
+        assert!(bg_notice["body"].as_str().unwrap().contains("<U+202E>"));
+
+        let active_policy = take_json(unsafe {
+            totaldrop_mac_lifecycle_policy_json(
+                cstr("transferring").as_ptr(),
+                cstr("[\"tr-TR\"]").as_ptr(),
+                cstr("tr_TR").as_ptr(),
+            )
+        });
+        assert_eq!(active_policy["hold_wake_lock"], true);
+        assert_eq!(active_policy["confirm_on_quit"], true);
+        assert!(active_policy["quit_title"].is_string());
+
+        let idle_policy = take_json(unsafe {
+            totaldrop_mac_lifecycle_policy_json(
+                cstr("idle").as_ptr(),
+                cstr("[\"en-US\"]").as_ptr(),
+                cstr("en_US").as_ptr(),
+            )
+        });
+        assert_eq!(idle_policy["hold_wake_lock"], false);
+        assert_eq!(idle_policy["confirm_on_quit"], false);
     }
 }

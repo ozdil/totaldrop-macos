@@ -27,10 +27,17 @@ use totaldrop_l10n::{Arg, Domain, Strings};
 use totaldrop_proto::{SafePath, TransferCode, limits, validate_path};
 
 pub mod coordinator;
+pub mod system;
 
 pub use coordinator::{
     MAX_OFFER_PREVIEW_NAMES, MacOfferPreview, MacSessionCoordinator, MacSessionPhase,
     MacSessionRole, MacSessionSnapshot,
+};
+pub use system::{
+    HANDOFF_SCHEMA_VERSION, HANDOFF_TTL_SECS, MAX_FUTURE_SKEW_SECS, MAX_HANDOFF_BYTES,
+    MAX_HANDOFF_ITEMS, MacHandoffKind, MacHandoffOutcome, MacLifecyclePolicy,
+    MacNotificationEventKind, MacNotificationPlan, encode_handoff_envelope,
+    evaluate_lifecycle_policy, ingest_handoff_envelope, plan_macos_notification,
 };
 
 /// Maximum number of characters rendered inline when displaying received text

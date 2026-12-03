@@ -82,7 +82,9 @@ def verify_bundle(
     icns_path = contents / "Resources" / "AppIcon.icns"
     xcstrings_path = contents / "Resources" / "Localizable.xcstrings"
     aasa_path = contents / "Resources" / "apple-app-site-association"
-    ext_plist_path = contents / "PlugIns" / "FinderShareExtension.appex" / "Contents" / "Info.plist"
+    ext_root = contents / "PlugIns" / "FinderShareExtension.appex"
+    ext_plist_path = ext_root / "Contents" / "Info.plist"
+    ext_exe_path = ext_root / "Contents" / "MacOS" / "FinderShareExtension"
 
     for req in (
         info_plist_path,
@@ -92,6 +94,7 @@ def verify_bundle(
         xcstrings_path,
         aasa_path,
         ext_plist_path,
+        ext_exe_path,
     ):
         if not req.is_file() or req.stat().st_size == 0:
             raise ValueError(f"missing or empty bundle component: {req}")
@@ -115,6 +118,18 @@ def verify_bundle(
         raise ValueError(f"CFBundleIconFile must be 'AppIcon', got {plist.get('CFBundleIconFile')!r}")
     if plist.get("LSMinimumSystemVersion") != "15.0":
         raise ValueError(f"LSMinimumSystemVersion must be '15.0', got {plist.get('LSMinimumSystemVersion')!r}")
+    if not str(plist.get("NSLocalNetworkUsageDescription", "")).strip():
+        raise ValueError("Info.plist missing NSLocalNetworkUsageDescription for macOS 15 LAN P2P")
+
+    doc_types = plist.get("CFBundleDocumentTypes") or []
+    doc_utis = {u for dt in doc_types for u in dt.get("LSItemContentTypes", [])}
+    if "public.item" not in doc_utis:
+        raise ValueError("Info.plist missing CFBundleDocumentTypes public.item for Dock drops")
+
+    services = plist.get("NSServices") or []
+    service_msgs = {s.get("NSMessage") for s in services if isinstance(s, dict)}
+    if not {"sendFilesFromService", "sendTextFromService"}.issubset(service_msgs):
+        raise ValueError(f"Info.plist missing required NSServices handlers, found {service_msgs!r}")
 
     url_types = plist.get("CFBundleURLTypes") or []
     schemes = [s for ut in url_types for s in ut.get("CFBundleURLSchemes", [])]
@@ -124,10 +139,24 @@ def verify_bundle(
     ext_plist = plistlib.loads(ext_plist_path.read_bytes())
     if ext_plist.get("CFBundleIdentifier") != "app.totaldrop.mac.FinderShareExtension":
         raise ValueError(f"unexpected extension bundle ID: {ext_plist.get('CFBundleIdentifier')!r}")
+    if ext_plist.get("CFBundleExecutable") != "FinderShareExtension":
+        raise ValueError(f"unexpected extension CFBundleExecutable: {ext_plist.get('CFBundleExecutable')!r}")
+    if ext_plist.get("CFBundlePackageType") != "XPC!":
+        raise ValueError(f"unexpected extension CFBundlePackageType: {ext_plist.get('CFBundlePackageType')!r}")
     if ext_plist.get("CFBundleShortVersionString") != expected_version:
         raise ValueError("extension CFBundleShortVersionString mismatch")
     if str(ext_plist.get("CFBundleVersion", "")) != expected_build:
         raise ValueError("extension CFBundleVersion mismatch")
+    ns_ext = ext_plist.get("NSExtension") or {}
+    if ns_ext.get("NSExtensionPointIdentifier") != "com.apple.share-services":
+        raise ValueError("extension missing com.apple.share-services point identifier")
+    if ns_ext.get("NSExtensionPrincipalClass") != "TotalDropShareViewController":
+        raise ValueError(
+            f"unexpected NSExtensionPrincipalClass: {ns_ext.get('NSExtensionPrincipalClass')!r}"
+        )
+    act_rule = (ns_ext.get("NSExtensionAttributes") or {}).get("NSExtensionActivationRule") or {}
+    if act_rule.get("NSExtensionActivationSupportsText") is not True:
+        raise ValueError("FinderShareExtension missing NSExtensionActivationSupportsText=true")
 
     verify_icns(icns_path)
 
@@ -142,26 +171,38 @@ def verify_bundle(
         raise ValueError("apple-app-site-association missing app.totaldrop.mac")
 
     if check_native:
-        lipo_out = subprocess.check_output(["lipo", "-archs", str(exe_path)], text=True).strip()
-        archs = set(lipo_out.split())
-        if expected_arch == "universal":
-            if archs != {"arm64", "x86_64"}:
-                raise ValueError(f"expected universal Mach-O (arm64 x86_64), got {lipo_out!r}")
-        elif expected_arch:
-            if expected_arch not in archs:
-                raise ValueError(f"expected Mach-O arch {expected_arch!r}, got {lipo_out!r}")
+        for label, binary in (
+            ("TotalDropMac", exe_path),
+            ("FinderShareExtension", ext_exe_path),
+        ):
+            lipo_out = subprocess.check_output(["lipo", "-archs", str(binary)], text=True).strip()
+            archs = set(lipo_out.split())
+            if expected_arch == "universal":
+                if archs != {"arm64", "x86_64"}:
+                    raise ValueError(f"{label}: expected universal Mach-O (arm64 x86_64), got {lipo_out!r}")
+            elif expected_arch:
+                if expected_arch not in archs:
+                    raise ValueError(f"{label}: expected Mach-O arch {expected_arch!r}, got {lipo_out!r}")
 
-        otool_out = subprocess.check_output(["otool", "-L", str(exe_path)], text=True)
-        for dep in parse_otool_dependencies(otool_out):
-            allowed = (
-                dep.startswith("/System/Library/")
-                or dep.startswith("/usr/lib/")
-                or dep.startswith("@rpath/")
-                or dep.startswith("@executable_path/")
-            )
-            if not allowed:
-                raise ValueError(f"non-system dylib dependency leaked into TotalDropMac: {dep}")
+            hdr_out = subprocess.check_output(["otool", "-hv", str(binary)], text=True)
+            if "EXECUTE" not in hdr_out:
+                raise ValueError(f"{label} must be MH_EXECUTE (Mach-O executable), otool -hv:\n{hdr_out}")
 
+            otool_out = subprocess.check_output(["otool", "-L", str(binary)], text=True)
+            for dep in parse_otool_dependencies(otool_out):
+                allowed = (
+                    dep.startswith("/System/Library/")
+                    or dep.startswith("/usr/lib/")
+                    or dep.startswith("@rpath/")
+                    or dep.startswith("@executable_path/")
+                )
+                if not allowed:
+                    raise ValueError(f"non-system dylib dependency leaked into {label}: {dep}")
+
+        subprocess.run(
+            ["codesign", "--verify", "--strict", "--verbose=2", str(ext_root)],
+            check=True,
+        )
         subprocess.run(
             ["codesign", "--verify", "--deep", "--strict", "--verbose=2", str(app_bundle)],
             check=True,
@@ -208,6 +249,15 @@ def run_self_test() -> None:
             parents=True
         )
         (app / "Contents" / "MacOS" / "TotalDropMac").write_bytes(b"\xcf\xfa\xed\xfe\x00" * 16)
+        (
+            app
+            / "Contents"
+            / "PlugIns"
+            / "FinderShareExtension.appex"
+            / "Contents"
+            / "MacOS"
+            / "FinderShareExtension"
+        ).write_bytes(b"\xcf\xfa\xed\xfe\x00" * 16)
         (app / "Contents" / "PkgInfo").write_text("APPL????\n", encoding="utf-8")
 
         for src, dst in (
