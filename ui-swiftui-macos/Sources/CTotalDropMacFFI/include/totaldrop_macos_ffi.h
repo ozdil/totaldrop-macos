@@ -25,14 +25,21 @@ char *totaldrop_mac_version_json(void);
 
 /**
  * Returns the localized 35-language UI bundle JSON (`locale`, `isRtl`,
- * `isDraft`, `strings`) negotiated from `preferred_langs_json` (JSON array of
- * BCP-47 tags or comma-separated list) and optional `numeric_locale`.
+ * `isDraft`, `versionLabel`, `strings`) negotiated from `preferred_langs_json`
+ * (JSON array of BCP-47 tags or comma-separated list) and optional `numeric_locale`.
  * Caller must free the returned pointer with `totaldrop_mac_string_free`.
  */
 char *totaldrop_mac_ui_bundle_json(
     const char *preferred_langs_json,
     const char *numeric_locale
 );
+
+/**
+ * Returns JSON listing all 35 supported TotalDrop locales (`tag`, `autonym`,
+ * `is_rtl`, `is_draft`) computed directly from `totaldrop-l10n`.
+ * Caller must free the returned pointer with `totaldrop_mac_string_free`.
+ */
+char *totaldrop_mac_supported_locales_json(void);
 
 /**
  * Routes an incoming `totaldrop://r/...` or `https://totaldrop.app/r#...` URL
@@ -102,6 +109,38 @@ char *totaldrop_mac_format_progress_json(
 char *totaldrop_mac_format_selection_json(
     uint64_t item_count,
     uint64_t total_bytes,
+    const char *preferred_langs_json,
+    const char *numeric_locale
+);
+
+/**
+ * Validates a transfer configuration JSON object (`server`, `relay`, `stun`,
+ * `privacy_mode`) strictly in Rust.
+ * Caller must free the returned pointer with `totaldrop_mac_string_free`.
+ */
+char *totaldrop_mac_validate_config_json(
+    const char *config_json,
+    const char *preferred_langs_json,
+    const char *numeric_locale
+);
+
+/**
+ * Validates a macOS receive destination folder path strictly in Rust.
+ * Caller must free the returned pointer with `totaldrop_mac_string_free`.
+ */
+char *totaldrop_mac_validate_destination_json(
+    const char *dest_path,
+    const char *preferred_langs_json,
+    const char *numeric_locale
+);
+
+/**
+ * Inspects Send text strictly in Rust for `MAX_TEXT` byte limit, hidden
+ * Bidi/control characters, and inline display truncation.
+ * Caller must free the returned pointer with `totaldrop_mac_string_free`.
+ */
+char *totaldrop_mac_inspect_send_text_json(
+    const char *raw_text,
     const char *preferred_langs_json,
     const char *numeric_locale
 );

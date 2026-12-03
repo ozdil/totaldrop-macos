@@ -31,6 +31,10 @@ char *totaldrop_mac_ui_bundle_json(
     abort();
 }
 
+char *totaldrop_mac_supported_locales_json(void) {
+    abort();
+}
+
 char *totaldrop_mac_handle_url_json(
     const char *raw_url,
     const char *activity,
@@ -95,6 +99,39 @@ char *totaldrop_mac_format_selection_json(
 ) {
     (void)item_count;
     (void)total_bytes;
+    (void)preferred_langs_json;
+    (void)numeric_locale;
+    abort();
+}
+
+char *totaldrop_mac_validate_config_json(
+    const char *config_json,
+    const char *preferred_langs_json,
+    const char *numeric_locale
+) {
+    (void)config_json;
+    (void)preferred_langs_json;
+    (void)numeric_locale;
+    abort();
+}
+
+char *totaldrop_mac_validate_destination_json(
+    const char *dest_path,
+    const char *preferred_langs_json,
+    const char *numeric_locale
+) {
+    (void)dest_path;
+    (void)preferred_langs_json;
+    (void)numeric_locale;
+    abort();
+}
+
+char *totaldrop_mac_inspect_send_text_json(
+    const char *raw_text,
+    const char *preferred_langs_json,
+    const char *numeric_locale
+) {
+    (void)raw_text;
     (void)preferred_langs_json;
     (void)numeric_locale;
     abort();
