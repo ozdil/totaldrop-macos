@@ -259,6 +259,86 @@ public struct RustSendTextCheck: Codable, Equatable, Sendable {
     }
 }
 
+/// Result of encoding a versioned handoff envelope via `totaldrop_mac_encode_handoff_json`.
+public struct RustEncodedHandoff: Codable, Equatable, Sendable {
+    public let ok: Bool
+    public let envelopeJson: String?
+    public let reason: String?
+
+    enum CodingKeys: String, CodingKey {
+        case ok
+        case envelopeJson = "envelope_json"
+        case reason
+    }
+}
+
+/// Result of validating and routing a handoff envelope via `totaldrop_mac_ingest_handoff_json`.
+public struct RustIngestedHandoff: Codable, Equatable, Sendable {
+    public let ok: Bool
+    public let outcome: String
+    public let reason: String?
+    public let message: String?
+    public let batch: RustFinderBatch?
+    public let text: String?
+    public let textCheck: RustSendTextCheck?
+    public let displayCode: String?
+    public let canonicalCode: String?
+    public let universalLink: String?
+
+    enum CodingKeys: String, CodingKey {
+        case ok
+        case outcome
+        case reason
+        case message
+        case batch
+        case text
+        case textCheck = "text_check"
+        case displayCode = "display_code"
+        case canonicalCode = "canonical_code"
+        case universalLink = "universal_link"
+    }
+}
+
+/// Privacy-hardened background notification plan from `totaldrop_mac_plan_notification_json`.
+public struct RustNotificationPlan: Codable, Equatable, Sendable {
+    public let ok: Bool
+    public let shouldDeliver: Bool
+    public let identifier: String
+    public let title: String
+    public let body: String
+
+    enum CodingKeys: String, CodingKey {
+        case ok
+        case shouldDeliver = "should_deliver"
+        case identifier
+        case title
+        case body
+    }
+}
+
+/// Keep-awake and graceful quit confirmation policy from `totaldrop_mac_lifecycle_policy_json`.
+public struct RustLifecyclePolicy: Codable, Equatable, Sendable {
+    public let ok: Bool
+    public let holdWakeLock: Bool
+    public let wakeLockReason: String
+    public let confirmOnQuit: Bool
+    public let quitTitle: String?
+    public let quitBody: String?
+    public let keepGoingLabel: String?
+    public let stopLabel: String?
+
+    enum CodingKeys: String, CodingKey {
+        case ok
+        case holdWakeLock = "hold_wake_lock"
+        case wakeLockReason = "wake_lock_reason"
+        case confirmOnQuit = "confirm_on_quit"
+        case quitTitle = "quit_title"
+        case quitBody = "quit_body"
+        case keepGoingLabel = "keep_going_label"
+        case stopLabel = "stop_label"
+    }
+}
+
 /// Network and security transfer configuration serialized to Rust.
 public struct RustTransferConfig: Codable, Equatable, Sendable {
     public let server: String
@@ -615,6 +695,36 @@ public protocol MacBridgeProtocol: Sendable {
         preferredLanguages: [String],
         numericLocale: String?
     ) -> RustSendTextCheck?
+    func encodeHandoff(
+        kind: String,
+        items: [String],
+        text: String?,
+        url: String?,
+        nowUnixSecs: UInt64
+    ) -> RustEncodedHandoff?
+    func ingestHandoff(
+        envelopeJson: String,
+        activity: String,
+        nowUnixSecs: UInt64,
+        verifyOnDisk: Bool,
+        preferredLanguages: [String],
+        numericLocale: String?
+    ) -> RustIngestedHandoff?
+    func planNotification(
+        eventKind: String,
+        isSender: Bool,
+        isText: Bool,
+        headline: String?,
+        summary: String?,
+        appIsActive: Bool,
+        preferredLanguages: [String],
+        numericLocale: String?
+    ) -> RustNotificationPlan?
+    func lifecyclePolicy(
+        phase: String,
+        preferredLanguages: [String],
+        numericLocale: String?
+    ) -> RustLifecyclePolicy?
     func startSendFiles(
         paths: [String],
         config: RustTransferConfig,
@@ -822,6 +932,118 @@ public struct LiveRustMacBridge: MacBridgeProtocol, Sendable {
                 withOptionalCString(numericLocale) { numPtr in
                     takeRustString(
                         totaldrop_mac_inspect_send_text_json(textPtr, langsPtr, numPtr)
+                    )
+                }
+            }
+        }
+        return decodeJSON(raw)
+    }
+
+    public func encodeHandoff(
+        kind: String,
+        items: [String],
+        text: String?,
+        url: String?,
+        nowUnixSecs: UInt64
+    ) -> RustEncodedHandoff? {
+        let itemsJSON = items.isEmpty ? nil : encodeJSONString(items)
+        let raw = kind.withCString { kindPtr in
+            withOptionalCString(itemsJSON) { itemsPtr in
+                withOptionalCString(text) { textPtr in
+                    withOptionalCString(url) { urlPtr in
+                        takeRustString(
+                            totaldrop_mac_encode_handoff_json(
+                                kindPtr,
+                                itemsPtr,
+                                textPtr,
+                                urlPtr,
+                                nowUnixSecs
+                            )
+                        )
+                    }
+                }
+            }
+        }
+        return decodeJSON(raw)
+    }
+
+    public func ingestHandoff(
+        envelopeJson: String,
+        activity: String,
+        nowUnixSecs: UInt64,
+        verifyOnDisk: Bool,
+        preferredLanguages: [String],
+        numericLocale: String?
+    ) -> RustIngestedHandoff? {
+        let langsJSON = encodeJSONString(preferredLanguages) ?? "[\"en\"]"
+        let raw = envelopeJson.withCString { envPtr in
+            activity.withCString { actPtr in
+                langsJSON.withCString { langsPtr in
+                    withOptionalCString(numericLocale) { numPtr in
+                        takeRustString(
+                            totaldrop_mac_ingest_handoff_json(
+                                envPtr,
+                                actPtr,
+                                nowUnixSecs,
+                                verifyOnDisk,
+                                langsPtr,
+                                numPtr
+                            )
+                        )
+                    }
+                }
+            }
+        }
+        return decodeJSON(raw)
+    }
+
+    public func planNotification(
+        eventKind: String,
+        isSender: Bool,
+        isText: Bool,
+        headline: String?,
+        summary: String?,
+        appIsActive: Bool,
+        preferredLanguages: [String],
+        numericLocale: String?
+    ) -> RustNotificationPlan? {
+        let langsJSON = encodeJSONString(preferredLanguages) ?? "[\"en\"]"
+        let raw = eventKind.withCString { kindPtr in
+            withOptionalCString(headline) { headPtr in
+                withOptionalCString(summary) { sumPtr in
+                    langsJSON.withCString { langsPtr in
+                        withOptionalCString(numericLocale) { numPtr in
+                            takeRustString(
+                                totaldrop_mac_plan_notification_json(
+                                    kindPtr,
+                                    isSender,
+                                    isText,
+                                    headPtr,
+                                    sumPtr,
+                                    appIsActive,
+                                    langsPtr,
+                                    numPtr
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        return decodeJSON(raw)
+    }
+
+    public func lifecyclePolicy(
+        phase: String,
+        preferredLanguages: [String],
+        numericLocale: String?
+    ) -> RustLifecyclePolicy? {
+        let langsJSON = encodeJSONString(preferredLanguages) ?? "[\"en\"]"
+        let raw = phase.withCString { phasePtr in
+            langsJSON.withCString { langsPtr in
+                withOptionalCString(numericLocale) { numPtr in
+                    takeRustString(
+                        totaldrop_mac_lifecycle_policy_json(phasePtr, langsPtr, numPtr)
                     )
                 }
             }

@@ -137,6 +137,70 @@ char *totaldrop_mac_inspect_send_text_json(
     abort();
 }
 
+char *totaldrop_mac_encode_handoff_json(
+    const char *kind,
+    const char *items_json,
+    const char *text,
+    const char *url,
+    uint64_t now_unix_secs
+) {
+    (void)kind;
+    (void)items_json;
+    (void)text;
+    (void)url;
+    (void)now_unix_secs;
+    abort();
+}
+
+char *totaldrop_mac_ingest_handoff_json(
+    const char *envelope_json,
+    const char *activity,
+    uint64_t now_unix_secs,
+    bool verify_on_disk,
+    const char *preferred_langs_json,
+    const char *numeric_locale
+) {
+    (void)envelope_json;
+    (void)activity;
+    (void)now_unix_secs;
+    (void)verify_on_disk;
+    (void)preferred_langs_json;
+    (void)numeric_locale;
+    abort();
+}
+
+char *totaldrop_mac_plan_notification_json(
+    const char *event_kind,
+    bool is_sender,
+    bool is_text,
+    const char *headline,
+    const char *summary,
+    bool app_is_active,
+    const char *preferred_langs_json,
+    const char *numeric_locale
+) {
+    (void)event_kind;
+    (void)is_sender;
+    (void)is_text;
+    (void)headline;
+    (void)summary;
+    (void)app_is_active;
+    (void)preferred_langs_json;
+    (void)numeric_locale;
+    abort();
+}
+
+char *totaldrop_mac_lifecycle_policy_json(
+    const char *phase,
+    const char *preferred_langs_json,
+    const char *numeric_locale
+) {
+    (void)phase;
+    (void)preferred_langs_json;
+    (void)numeric_locale;
+    abort();
+}
+
 uint64_t totaldrop_mac_session_start_send_files(
     const char *paths_json,
     const char *config_json,

@@ -2,17 +2,126 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import AppKit
+import CTotalDropMacFFI
+import Darwin
+import Foundation
+import Observation
 import SwiftUI
 import UniformTypeIdentifiers
 
+private struct ShareExtensionBundlePayload: Decodable, Sendable {
+    let locale: String
+    let isRtl: Bool
+    let strings: [String: String]
+
+    enum CodingKeys: String, CodingKey {
+        case locale
+        case isRtl
+        case strings
+    }
+}
+
+private struct ShareExtensionEncodedHandoff: Decodable, Sendable {
+    let ok: Bool
+    let envelopeJson: String?
+
+    enum CodingKeys: String, CodingKey {
+        case ok
+        case envelopeJson = "envelope_json"
+    }
+}
+
+/// Minimal Rust FFI loader used inside `FinderShareExtension.appex` so 35-language
+/// localization and bounded handoff encoding stay strictly in Rust.
+private enum ShareExtensionRustBridge {
+    static func loadL10nBundle() -> ShareExtensionBundlePayload {
+        let langs = Locale.preferredLanguages.isEmpty ? ["en"] : Locale.preferredLanguages
+        let langsJSON = (try? JSONEncoder().encode(langs)).flatMap { String(data: $0, encoding: .utf8) }
+            ?? "[\"en\"]"
+        let numericLocale = Locale.current.identifier
+        let raw = langsJSON.withCString { langsPtr in
+            numericLocale.withCString { numPtr in
+                takeRustString(totaldrop_mac_ui_bundle_json(langsPtr, numPtr))
+            }
+        }
+        if let raw,
+           let data = raw.data(using: .utf8),
+           let decoded = try? JSONDecoder().decode(ShareExtensionBundlePayload.self, from: data)
+        {
+            return decoded
+        }
+        return ShareExtensionBundlePayload(locale: "en", isRtl: false, strings: [:])
+    }
+
+    static func encodeHandoff(
+        kind: String,
+        items: [String],
+        text: String?,
+        nowUnixSecs: UInt64
+    ) -> String? {
+        let itemsJSON = items.isEmpty
+            ? nil
+            : (try? JSONEncoder().encode(items)).flatMap { String(data: $0, encoding: .utf8) }
+        let raw = kind.withCString { kindPtr in
+            withOptionalCString(itemsJSON) { itemsPtr in
+                withOptionalCString(text) { textPtr in
+                    takeRustString(
+                        totaldrop_mac_encode_handoff_json(
+                            kindPtr,
+                            itemsPtr,
+                            textPtr,
+                            nil,
+                            nowUnixSecs
+                        )
+                    )
+                }
+            }
+        }
+        guard let raw,
+              let data = raw.data(using: .utf8),
+              let decoded = try? JSONDecoder().decode(ShareExtensionEncodedHandoff.self, from: data),
+              decoded.ok
+        else {
+            return nil
+        }
+        return decoded.envelopeJson
+    }
+
+    private static func takeRustString(_ ptr: UnsafeMutablePointer<CChar>?) -> String? {
+        guard let ptr else { return nil }
+        defer { totaldrop_mac_string_free(ptr) }
+        return String(cString: ptr)
+    }
+
+    private static func withOptionalCString<R>(_ value: String?, _ body: (UnsafePointer<CChar>?) -> R) -> R {
+        guard let value else { return body(nil) }
+        return value.withCString(body)
+    }
+}
+
+@Observable
+@MainActor
+private final class FinderShareSheetState {
+    var fileURLs: [URL] = []
+    var sharedText: String?
+    var isLoading: Bool = true
+
+    var canHandOff: Bool {
+        !isLoading && (!fileURLs.isEmpty || (sharedText?.isEmpty == false))
+    }
+}
+
 /// Native macOS Finder Share Extension & Quick Action view controller (`NSExtensionPrincipalClass`).
 ///
-/// Collects `public.file-url` attachments selected in Finder, normalizes APFS NFD file names
-/// to NFC, filters case-insensitive top-level duplicates, and hands the batch to `TotalDropMac`.
+/// Collects `public.file-url` or `public.plain-text` attachments selected in Finder
+/// or any macOS app, delegates bounded envelope encoding strictly to Rust
+/// (`totaldrop_mac_encode_handoff_json`), writes atomically (`0600`) to the
+/// per-user handoff file (plus App Group fallback), and launches `TotalDrop.app`.
+@objc(TotalDropShareViewController)
 @MainActor
 public final class ShareViewController: NSViewController {
-    private var validatedURLs: [URL] = []
-    private var skippedCount: Int = 0
+    private let l10n = ShareExtensionRustBridge.loadL10nBundle()
+    private let sheetState = FinderShareSheetState()
 
     override public var nibName: NSNib.Name? {
         nil
@@ -21,9 +130,12 @@ public final class ShareViewController: NSViewController {
     override public func loadView() {
         let container = NSHostingView(
             rootView: FinderShareSheetView(
+                state: sheetState,
+                l10n: l10n,
                 onSend: { [weak self] in self?.confirmAndHandOff() },
                 onCancel: { [weak self] in self?.cancelExtension() }
             )
+            .environment(\.layoutDirection, l10n.isRtl ? .rightToLeft : .leftToRight)
         )
         container.frame = NSRect(x: 0, y: 0, width: 420, height: 220)
         self.view = container
@@ -32,38 +144,35 @@ public final class ShareViewController: NSViewController {
     override public func viewDidLoad() {
         super.viewDidLoad()
         Task { @MainActor in
-            await extractSharedFileURLs()
+            await extractSharedItems()
         }
     }
 
-    private func extractSharedFileURLs() async {
+    private func extractSharedItems() async {
+        defer { sheetState.isLoading = false }
         guard let items = extensionContext?.inputItems as? [NSExtensionItem] else { return }
-        var collected: [URL] = []
-        var seenCollisionKeys = Set<String>()
-        var skipped = 0
+
+        var collectedURLs: [URL] = []
+        var collectedTexts: [String] = []
 
         for item in items {
             for provider in item.attachments ?? [] {
-                guard provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) else {
-                    skipped += 1
-                    continue
-                }
-                if let url = await Self.loadFileURL(from: provider) {
-                    let normalized = url.lastPathComponent.precomposedStringWithCanonicalMapping
-                    let key = normalized.lowercased()
-                    if normalized.isEmpty || seenCollisionKeys.contains(key) {
-                        skipped += 1
-                    } else {
-                        seenCollisionKeys.insert(key)
-                        collected.append(url)
+                if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+                    if let url = await Self.loadFileURL(from: provider) {
+                        collectedURLs.append(url)
                     }
-                } else {
-                    skipped += 1
+                } else if provider.hasItemConformingToTypeIdentifier(UTType.plainText.identifier) {
+                    if let text = await Self.loadPlainText(from: provider), !text.isEmpty {
+                        collectedTexts.append(text)
+                    }
                 }
             }
         }
-        self.validatedURLs = collected
-        self.skippedCount = skipped
+
+        sheetState.fileURLs = collectedURLs
+        if collectedURLs.isEmpty && !collectedTexts.isEmpty {
+            sheetState.sharedText = collectedTexts.joined(separator: "\n")
+        }
     }
 
     private static func loadFileURL(from provider: NSItemProvider) async -> URL? {
@@ -83,16 +192,114 @@ public final class ShareViewController: NSViewController {
         }
     }
 
-    private func confirmAndHandOff() {
-        if let defaults = UserDefaults(suiteName: "group.app.totaldrop.mac") {
-            let encoded = validatedURLs.map(\.absoluteString)
-            defaults.set(encoded, forKey: "pendingFinderShareURLs")
-            defaults.set(skippedCount, forKey: "pendingFinderSkippedCount")
+    private static func loadPlainText(from provider: NSItemProvider) async -> String? {
+        await withCheckedContinuation { continuation in
+            provider.loadItem(forTypeIdentifier: UTType.plainText.identifier, options: nil) { @Sendable item, _ in
+                if let text = item as? String {
+                    continuation.resume(returning: text)
+                } else if let data = item as? Data,
+                          let text = String(data: data, encoding: .utf8)
+                {
+                    continuation.resume(returning: text)
+                } else {
+                    continuation.resume(returning: nil)
+                }
+            }
         }
-        if let launchURL = URL(string: "totaldrop://share-handoff") {
-            NSWorkspace.shared.open(launchURL)
+    }
+
+    private func confirmAndHandOff() {
+        let now = UInt64(max(0, Date().timeIntervalSince1970))
+        let envelope: String?
+        if !sheetState.fileURLs.isEmpty {
+            envelope = ShareExtensionRustBridge.encodeHandoff(
+                kind: "files",
+                items: sheetState.fileURLs.map(\.absoluteString),
+                text: nil,
+                nowUnixSecs: now
+            )
+        } else if let text = sheetState.sharedText, !text.isEmpty {
+            envelope = ShareExtensionRustBridge.encodeHandoff(
+                kind: "text",
+                items: [],
+                text: text,
+                nowUnixSecs: now
+            )
+        } else {
+            envelope = nil
+        }
+
+        if let envelope {
+            Self.writeHandoffEnvelope(envelope)
+            if let launchURL = URL(string: "totaldrop://share-handoff") {
+                NSWorkspace.shared.open(launchURL)
+            }
         }
         extensionContext?.completeRequest(returningItems: [], completionHandler: nil)
+    }
+
+    private static let maxEnvelopeBytes: Int = 1_048_576
+
+    private static func writeHandoffEnvelope(_ envelopeJSON: String) {
+        let data = Data(envelopeJSON.utf8)
+        guard !data.isEmpty, data.count <= maxEnvelopeBytes else { return }
+
+        let fm = FileManager.default
+        let base = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? fm.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support", isDirectory: true)
+        let dir = base.appendingPathComponent("TotalDrop", isDirectory: true)
+        let target = dir.appendingPathComponent("handoff.json", isDirectory: false)
+
+        var dirStat = stat()
+        if Darwin.lstat(dir.path, &dirStat) == 0 {
+            guard (dirStat.st_mode & S_IFMT) == S_IFDIR else { return }
+            _ = Darwin.chmod(dir.path, mode_t(0o700))
+        } else {
+            do {
+                try fm.createDirectory(
+                    at: dir,
+                    withIntermediateDirectories: true,
+                    attributes: [.posixPermissions: 0o700]
+                )
+            } catch {
+                return
+            }
+            guard Darwin.lstat(dir.path, &dirStat) == 0,
+                  (dirStat.st_mode & S_IFMT) == S_IFDIR
+            else {
+                return
+            }
+            _ = Darwin.chmod(dir.path, mode_t(0o700))
+        }
+
+        let tmp = dir.appendingPathComponent(".handoff-\(UUID().uuidString).tmp", isDirectory: false)
+        let fd = Darwin.open(tmp.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, mode_t(0o600))
+        guard fd >= 0 else { return }
+
+        _ = Darwin.fchmod(fd, mode_t(0o600))
+        var written = 0
+        let writeOK = data.withUnsafeBytes { rawBuf -> Bool in
+            guard let basePtr = rawBuf.baseAddress else { return false }
+            while written < rawBuf.count {
+                let n = Darwin.write(fd, basePtr.advanced(by: written), rawBuf.count - written)
+                if n > 0 {
+                    written += n
+                } else if n < 0 && Darwin.errno == EINTR {
+                    continue
+                } else {
+                    return false
+                }
+            }
+            return true
+        }
+        let closeOK = Darwin.close(fd) == 0
+        guard writeOK && closeOK else {
+            _ = Darwin.unlink(tmp.path)
+            return
+        }
+        if Darwin.rename(tmp.path, target.path) != 0 {
+            _ = Darwin.unlink(tmp.path)
+        }
     }
 
     private func cancelExtension() {
@@ -102,8 +309,14 @@ public final class ShareViewController: NSViewController {
 }
 
 private struct FinderShareSheetView: View {
+    let state: FinderShareSheetState
+    let l10n: ShareExtensionBundlePayload
     let onSend: @MainActor () -> Void
     let onCancel: @MainActor () -> Void
+
+    private func t(_ key: String, fallback: String) -> String {
+        l10n.strings[key] ?? fallback
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -112,27 +325,29 @@ private struct FinderShareSheetView: View {
                     .font(.system(size: 32))
                     .foregroundStyle(.tint)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Send with TotalDrop")
+                    Text(t("sendTitle", fallback: "Send files"))
                         .font(.headline)
-                    Text("End-to-end encrypted transfer from Finder")
+                    Text(t("appTagline", fallback: "Any file, to anyone, anywhere."))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
             }
 
-            Text("TotalDrop will prepare the selected items and generate a one-time transfer code.")
+            Text(t("homeFooter", fallback: "End-to-end encrypted. No account, no email, no phone number."))
                 .font(.callout)
                 .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
 
             Spacer()
 
             HStack {
-                Button("Cancel", action: onCancel)
+                Button(t("cancel", fallback: "Cancel"), action: onCancel)
                     .keyboardShortcut(.cancelAction)
                 Spacer()
-                Button("Open in TotalDrop", action: onSend)
+                Button(t("homeSendTitle", fallback: "Send"), action: onSend)
                     .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.defaultAction)
+                    .disabled(!state.canHandOff)
             }
         }
         .padding(20)

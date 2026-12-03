@@ -1,0 +1,429 @@
+// SPDX-FileCopyrightText: 2026 The TotalDrop Contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import AppKit
+import Darwin
+import Foundation
+import UserNotifications
+
+/// Atomic `0600` file-based handoff channel between `FinderShareExtension.appex`,
+/// macOS Services, and `TotalDropMac` (compatible with Developer ID Hardened Runtime
+/// without requiring an App Store provisioning profile).
+public final class MacHandoffStore: @unchecked Sendable {
+    public static let appGroupSuiteName = "group.app.totaldrop.mac"
+    public static let envelopeKey = "pendingFinderHandoffEnvelope"
+    public static let legacyURLsKey = "pendingFinderShareURLs"
+    public static let legacySkippedKey = "pendingFinderSkippedCount"
+    /// Hard upper bound matching Rust `MAX_HANDOFF_BYTES` (`1 MiB`).
+    public static let maxEnvelopeBytes: Int = 1_048_576
+
+    private let fileURL: URL
+    private let extensionFallbackURL: URL?
+    private let appGroupSuite: String?
+    private let lock = NSLock()
+
+    public init(
+        fileURL: URL = MacHandoffStore.defaultHandoffFileURL(),
+        appGroupSuite: String? = nil
+    ) {
+        self.fileURL = fileURL
+        self.extensionFallbackURL = fileURL == Self.defaultHandoffFileURL()
+            ? Self.shareExtensionHandoffFileURL()
+            : nil
+        self.appGroupSuite = appGroupSuite
+    }
+
+    /// Canonical per-user handoff file path (`~/Library/Application Support/TotalDrop/handoff.json`).
+    public static func defaultHandoffFileURL() -> URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.homeDirectoryForCurrentUser
+                .appendingPathComponent("Library/Application Support", isDirectory: true)
+        return base
+            .appendingPathComponent("TotalDrop", isDirectory: true)
+            .appendingPathComponent("handoff.json", isDirectory: false)
+    }
+
+    /// Sandboxed `FinderShareExtension.appex` container handoff path read by the unsandboxed host app.
+    public static func shareExtensionHandoffFileURL() -> URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(
+                "Library/Containers/app.totaldrop.mac.FinderShareExtension/Data/Library/Application Support/TotalDrop/handoff.json",
+                isDirectory: false
+            )
+    }
+
+    /// Writes a Rust-encoded handoff envelope atomically with `0700` directory and
+    /// owner-only `0600` file permissions using `O_NOFOLLOW` + POSIX `rename(2)`.
+    @discardableResult
+    public func writeEnvelope(_ envelopeJSON: String) -> Bool {
+        lock.withLock {
+            let data = Data(envelopeJSON.utf8)
+            guard !data.isEmpty, data.count <= Self.maxEnvelopeBytes else {
+                return false
+            }
+
+            let fm = FileManager.default
+            let dir = fileURL.deletingLastPathComponent()
+            var dirStat = stat()
+            if Darwin.lstat(dir.path, &dirStat) == 0 {
+                guard (dirStat.st_mode & S_IFMT) == S_IFDIR else {
+                    return false
+                }
+                _ = Darwin.chmod(dir.path, mode_t(0o700))
+            } else {
+                do {
+                    try fm.createDirectory(
+                        at: dir,
+                        withIntermediateDirectories: true,
+                        attributes: [.posixPermissions: 0o700]
+                    )
+                } catch {
+                    return false
+                }
+                guard Darwin.lstat(dir.path, &dirStat) == 0,
+                      (dirStat.st_mode & S_IFMT) == S_IFDIR
+                else {
+                    return false
+                }
+                _ = Darwin.chmod(dir.path, mode_t(0o700))
+            }
+
+            let tmpURL = dir.appendingPathComponent(".handoff-\(UUID().uuidString).tmp", isDirectory: false)
+            let fd = Darwin.open(tmpURL.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, mode_t(0o600))
+            guard fd >= 0 else {
+                return false
+            }
+
+            _ = Darwin.fchmod(fd, mode_t(0o600))
+            var written = 0
+            let writeOK = data.withUnsafeBytes { rawBuf -> Bool in
+                guard let basePtr = rawBuf.baseAddress else { return false }
+                while written < rawBuf.count {
+                    let n = Darwin.write(fd, basePtr.advanced(by: written), rawBuf.count - written)
+                    if n > 0 {
+                        written += n
+                    } else if n < 0 && Darwin.errno == EINTR {
+                        continue
+                    } else {
+                        return false
+                    }
+                }
+                return true
+            }
+            let closeOK = Darwin.close(fd) == 0
+            guard writeOK && closeOK else {
+                _ = Darwin.unlink(tmpURL.path)
+                return false
+            }
+
+            if Darwin.rename(tmpURL.path, fileURL.path) != 0 {
+                _ = Darwin.unlink(tmpURL.path)
+                return false
+            }
+            return true
+        }
+    }
+
+    /// Consumes and deletes the pending handoff envelope atomically (single-use anti-replay)
+    /// using `O_NOFOLLOW`, `fstat` regular-file + `1 MiB` size cap, and bounded reads.
+    public func consumeEnvelope() -> String? {
+        lock.withLock {
+            if let primary = Self.consumeFileBounded(at: fileURL) {
+                return primary
+            }
+            if let extURL = extensionFallbackURL,
+               let fromExtension = Self.consumeFileBounded(at: extURL)
+            {
+                return fromExtension
+            }
+            return nil
+        }
+    }
+
+    private static func consumeFileBounded(at url: URL) -> String? {
+        let path = url.path
+        let fd = Darwin.open(path, O_RDONLY | O_NOFOLLOW)
+        if fd < 0 {
+            if Darwin.errno == ELOOP {
+                // Remove symlink placed at the handoff path without following it.
+                _ = Darwin.unlink(path)
+            }
+            return nil
+        }
+        defer {
+            _ = Darwin.close(fd)
+        }
+        // Single-use anti-replay: unlink the entry before returning (even if invalid/oversized).
+        _ = Darwin.unlink(path)
+
+        var st = stat()
+        guard Darwin.fstat(fd, &st) == 0,
+              (st.st_mode & S_IFMT) == S_IFREG,
+              st.st_size > 0,
+              st.st_size <= Int64(maxEnvelopeBytes)
+        else {
+            return nil
+        }
+
+        var data = Data()
+        data.reserveCapacity(min(Int(st.st_size), maxEnvelopeBytes))
+        var chunk = [UInt8](repeating: 0, count: 16_384)
+        while true {
+            let n: Int = chunk.withUnsafeMutableBytes { buf in
+                guard let basePtr = buf.baseAddress else { return -1 }
+                return Darwin.read(fd, basePtr, buf.count)
+            }
+            if n > 0 {
+                if data.count + n > maxEnvelopeBytes {
+                    return nil
+                }
+                data.append(contentsOf: chunk[0..<n])
+            } else if n == 0 {
+                break
+            } else if Darwin.errno == EINTR {
+                continue
+            } else {
+                return nil
+            }
+        }
+
+        guard !data.isEmpty,
+              let text = String(data: data, encoding: .utf8),
+              !text.isEmpty
+        else {
+            return nil
+        }
+        return text
+    }
+
+    /// Consumes any legacy M1 `pendingFinderShareURLs` entries when an explicit App Group suite is configured.
+    public func consumeLegacyURLs() -> [URL] {
+        lock.withLock {
+            guard let suite = appGroupSuite,
+                  let defaults = UserDefaults(suiteName: suite),
+                  let rawStrings = defaults.stringArray(forKey: Self.legacyURLsKey),
+                  !rawStrings.isEmpty
+            else {
+                return []
+            }
+            defaults.removeObject(forKey: Self.legacyURLsKey)
+            defaults.removeObject(forKey: Self.legacySkippedKey)
+            return rawStrings.compactMap(URL.init(string:))
+        }
+    }
+}
+
+/// Privacy-hardened macOS `UNUserNotificationCenter` notification coordinator.
+///
+/// Always consults Rust (`totaldrop_mac_plan_notification_json`) before scheduling,
+/// suppresses foreground and progress spam, never exposes received plaintext or
+/// English technical error details, and skips `UNUserNotificationCenter.current()`
+/// when running inside headless `swift test` bundles without an `.app` proxy.
+@MainActor
+public final class MacNotificationService {
+    private let bridge: any MacBridgeProtocol
+    private let isAppBundleRuntime: Bool
+    private let onPlanEvaluated: (@MainActor (RustNotificationPlan) -> Void)?
+    private var authorizationRequested = false
+
+    public init(
+        bridge: any MacBridgeProtocol,
+        isAppBundleRuntime: Bool = Bundle.main.bundleURL.pathExtension.lowercased() == "app",
+        onPlanEvaluated: (@MainActor (RustNotificationPlan) -> Void)? = nil
+    ) {
+        self.bridge = bridge
+        self.isAppBundleRuntime = isAppBundleRuntime
+        self.onPlanEvaluated = onPlanEvaluated
+    }
+
+    /// Evaluates a transfer event through Rust and schedules a macOS notification if permitted.
+    @discardableResult
+    public func notifyIfAppropriate(
+        eventKind: String,
+        isSender: Bool,
+        isText: Bool,
+        headline: String? = nil,
+        summary: String? = nil,
+        appIsActive: Bool,
+        preferredLanguages: [String],
+        numericLocale: String?
+    ) -> RustNotificationPlan? {
+        guard let plan = bridge.planNotification(
+            eventKind: eventKind,
+            isSender: isSender,
+            isText: isText,
+            headline: headline,
+            summary: summary,
+            appIsActive: appIsActive,
+            preferredLanguages: preferredLanguages,
+            numericLocale: numericLocale
+        ) else {
+            return nil
+        }
+
+        onPlanEvaluated?(plan)
+        guard plan.shouldDeliver, isAppBundleRuntime else {
+            return plan
+        }
+
+        let center = UNUserNotificationCenter.current()
+        if !authorizationRequested {
+            authorizationRequested = true
+            center.requestAuthorization(options: [.alert, .sound]) { @Sendable _, _ in }
+        }
+
+        let content = UNMutableNotificationContent()
+        content.title = plan.title
+        content.body = plan.body
+        content.sound = .default
+
+        let request = UNNotificationRequest(
+            identifier: plan.identifier,
+            content: content,
+            trigger: nil
+        )
+        center.add(request, withCompletionHandler: nil)
+        return plan
+    }
+}
+
+/// macOS Services provider (`NSServices` in `Info.plist`) enabling right-click
+/// "Send with TotalDrop" in Finder and selected text in any macOS app.
+@MainActor
+public final class TotalDropServicesProvider: NSObject {
+    private weak var model: MacAppModel?
+
+    public init(model: MacAppModel?) {
+        self.model = model
+        super.init()
+    }
+
+    public func attach(model: MacAppModel) {
+        self.model = model
+    }
+
+    /// Handles Finder / file-selection Services (`public.file-url`).
+    @objc
+    public func sendFilesFromService(
+        _ pboard: NSPasteboard,
+        userData: String?,
+        error: AutoreleasingUnsafeMutablePointer<NSString?>
+    ) {
+        _ = userData
+        _ = error
+        let options: [NSPasteboard.ReadingOptionKey: Any] = [.urlReadingFileURLsOnly: true]
+        guard let urls = pboard.readObjects(forClasses: [NSURL.self], options: options) as? [URL],
+              !urls.isEmpty
+        else {
+            return
+        }
+        model?.handleExternalFileURLs(urls, verifyOnDisk: true)
+        NSApplication.shared.activate()
+    }
+
+    /// Handles selected-text Services (`public.utf8-plain-text`).
+    @objc
+    public func sendTextFromService(
+        _ pboard: NSPasteboard,
+        userData: String?,
+        error: AutoreleasingUnsafeMutablePointer<NSString?>
+    ) {
+        _ = userData
+        _ = error
+        guard let rawText = pboard.string(forType: .string), !rawText.isEmpty else {
+            return
+        }
+        model?.handleExternalSharedText(rawText)
+        NSApplication.shared.activate()
+    }
+}
+
+/// Native macOS `NSApplicationDelegate` coordinating Dock drops, Finder Services,
+/// handoff consumption, and Rust-enforced graceful quit confirmation.
+@MainActor
+public final class TotalDropAppDelegate: NSObject, NSApplicationDelegate {
+    private var servicesProvider: TotalDropServicesProvider?
+    private weak var model: MacAppModel?
+    private var pendingLaunchURLs: [URL] = []
+
+    private func ensureServicesProvider() -> TotalDropServicesProvider {
+        if let existing = servicesProvider {
+            return existing
+        }
+        let created = TotalDropServicesProvider(model: model)
+        servicesProvider = created
+        return created
+    }
+
+    public func attach(model: MacAppModel) {
+        self.model = model
+        ensureServicesProvider().attach(model: model)
+        if !pendingLaunchURLs.isEmpty {
+            let queued = pendingLaunchURLs
+            pendingLaunchURLs.removeAll()
+            routeOpenedURLs(queued)
+        }
+        model.ingestPendingFinderShareHandoff()
+    }
+
+    public func applicationDidFinishLaunching(_ notification: Notification) {
+        _ = notification
+        NSApplication.shared.servicesProvider = ensureServicesProvider()
+        NSUpdateDynamicServices()
+        model?.ingestPendingFinderShareHandoff()
+    }
+
+    public func application(_ application: NSApplication, open urls: [URL]) {
+        _ = application
+        guard !urls.isEmpty else { return }
+        if model == nil {
+            pendingLaunchURLs.append(contentsOf: urls)
+            return
+        }
+        routeOpenedURLs(urls)
+    }
+
+    public func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        _ = sender
+        guard let model else { return .terminateNow }
+        let policy = model.evaluateLifecyclePolicy()
+        guard policy.confirmOnQuit else {
+            model.stopActiveTransfer()
+            return .terminateNow
+        }
+
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = policy.quitTitle ?? model.t("cancelTransferTitle", fallback: "Stop this transfer?")
+        alert.informativeText = policy.quitBody
+            ?? model.t("cancelTransferBody", fallback: "The other side will be told the transfer stopped.")
+        alert.addButton(withTitle: policy.keepGoingLabel ?? model.t("keepGoing", fallback: "Keep going"))
+        alert.addButton(withTitle: policy.stopLabel ?? model.t("stop", fallback: "Stop"))
+
+        let response = alert.runModal()
+        if response == .alertSecondButtonReturn {
+            model.stopActiveTransfer()
+            Task { @MainActor in
+                await model.awaitPendingTeardowns()
+                NSApplication.shared.reply(toApplicationShouldTerminate: true)
+            }
+            return .terminateLater
+        }
+        return .terminateCancel
+    }
+
+    private func routeOpenedURLs(_ urls: [URL]) {
+        guard let model else { return }
+        let fileURLs = urls.filter(\.isFileURL)
+        let otherURLs = urls.filter { !$0.isFileURL }
+
+        if !fileURLs.isEmpty {
+            model.handleExternalFileURLs(fileURLs, verifyOnDisk: true)
+            NSApplication.shared.activate()
+        }
+        for url in otherURLs {
+            model.handleIncomingURL(url)
+            NSApplication.shared.activate()
+        }
+    }
+}

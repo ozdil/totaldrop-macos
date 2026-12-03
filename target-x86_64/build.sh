@@ -40,7 +40,9 @@ swift build \
   --package-path "${ROOT_DIR}/ui-swiftui-macos" \
   --product FinderShareExtension \
   --arch "${SWIFT_ARCH}" \
-  --configuration release
+  --configuration release \
+  -Xlinker "-L${ROOT_DIR}/target/${RUST_TARGET}/release" \
+  -Xlinker "-ltotaldrop_macos_ffi"
 
 BIN_DIR="$(swift build \
   --package-path "${ROOT_DIR}/ui-swiftui-macos" \
@@ -58,11 +60,9 @@ mkdir -p \
 cp "${BIN_DIR}/TotalDropMac" "${APP_BUNDLE}/Contents/MacOS/TotalDropMac"
 chmod 755 "${APP_BUNDLE}/Contents/MacOS/TotalDropMac"
 
-if [[ -f "${BIN_DIR}/libFinderShareExtension.dylib" ]]; then
-  cp "${BIN_DIR}/libFinderShareExtension.dylib" \
-     "${APP_BUNDLE}/Contents/PlugIns/FinderShareExtension.appex/Contents/MacOS/libFinderShareExtension.dylib"
-  chmod 755 "${APP_BUNDLE}/Contents/PlugIns/FinderShareExtension.appex/Contents/MacOS/libFinderShareExtension.dylib"
-fi
+cp "${BIN_DIR}/FinderShareExtension" \
+   "${APP_BUNDLE}/Contents/PlugIns/FinderShareExtension.appex/Contents/MacOS/FinderShareExtension"
+chmod 755 "${APP_BUNDLE}/Contents/PlugIns/FinderShareExtension.appex/Contents/MacOS/FinderShareExtension"
 
 sed \
   -e "s/@VERSION@/${VERSION}/g" \
@@ -93,12 +93,10 @@ if [[ "${BUILD_UNIVERSAL:-0}" == "1" && -f "${ROOT_DIR}/dist/arm64/TotalDrop.app
     -output "${ROOT_DIR}/dist/universal/TotalDrop.app/Contents/MacOS/TotalDropMac" \
     "${ROOT_DIR}/dist/arm64/TotalDrop.app/Contents/MacOS/TotalDropMac" \
     "${APP_BUNDLE}/Contents/MacOS/TotalDropMac"
-  if [[ -f "${ROOT_DIR}/dist/arm64/TotalDrop.app/Contents/PlugIns/FinderShareExtension.appex/Contents/MacOS/libFinderShareExtension.dylib" && -f "${APP_BUNDLE}/Contents/PlugIns/FinderShareExtension.appex/Contents/MacOS/libFinderShareExtension.dylib" ]]; then
-    lipo -create \
-      -output "${ROOT_DIR}/dist/universal/TotalDrop.app/Contents/PlugIns/FinderShareExtension.appex/Contents/MacOS/libFinderShareExtension.dylib" \
-      "${ROOT_DIR}/dist/arm64/TotalDrop.app/Contents/PlugIns/FinderShareExtension.appex/Contents/MacOS/libFinderShareExtension.dylib" \
-      "${APP_BUNDLE}/Contents/PlugIns/FinderShareExtension.appex/Contents/MacOS/libFinderShareExtension.dylib"
-  fi
+  lipo -create \
+    -output "${ROOT_DIR}/dist/universal/TotalDrop.app/Contents/PlugIns/FinderShareExtension.appex/Contents/MacOS/FinderShareExtension" \
+    "${ROOT_DIR}/dist/arm64/TotalDrop.app/Contents/PlugIns/FinderShareExtension.appex/Contents/MacOS/FinderShareExtension" \
+    "${APP_BUNDLE}/Contents/PlugIns/FinderShareExtension.appex/Contents/MacOS/FinderShareExtension"
 fi
 
 echo "==> [x86_64] Bundle staged at ${APP_BUNDLE}"
