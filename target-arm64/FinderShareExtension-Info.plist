@@ -30,12 +30,14 @@
       <dict>
         <key>NSExtensionActivationSupportsFileWithMaxCount</key>
         <integer>1000</integer>
+        <key>NSExtensionActivationSupportsText</key>
+        <true/>
       </dict>
     </dict>
     <key>NSExtensionPointIdentifier</key>
     <string>com.apple.share-services</string>
     <key>NSExtensionPrincipalClass</key>
-    <string>FinderShareExtension.ShareViewController</string>
+    <string>TotalDropShareViewController</string>
   </dict>
 </dict>
 </plist>

@@ -52,7 +52,9 @@ swift build \
   --package-path "${ROOT_DIR}/ui-swiftui-macos" \
   --product FinderShareExtension \
   --arch "${SWIFT_ARCH}" \
-  --configuration release
+  --configuration release \
+  -Xlinker "-L${ROOT_DIR}/target/${RUST_TARGET}/release" \
+  -Xlinker "-ltotaldrop_macos_ffi"
 
 BIN_DIR="$(swift build \
   --package-path "${ROOT_DIR}/ui-swiftui-macos" \

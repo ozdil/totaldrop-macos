@@ -146,6 +146,61 @@ char *totaldrop_mac_inspect_send_text_json(
 );
 
 /**
+ * Encodes a bounded, versioned JSON handoff envelope (`"files"`, `"text"`, or
+ * `"url"`) for Finder Share Extension, macOS Services, or Dock drops.
+ * Caller must free the returned pointer with `totaldrop_mac_string_free`.
+ */
+char *totaldrop_mac_encode_handoff_json(
+    const char *kind,
+    const char *items_json,
+    const char *text,
+    const char *url,
+    uint64_t now_unix_secs
+);
+
+/**
+ * Validates and routes a bounded, TTL-checked handoff JSON envelope strictly
+ * in Rust (enforcing size bounds, TTL expiry, busy-window guard, and APFS
+ * NFD-to-NFC normalization).
+ * Caller must free the returned pointer with `totaldrop_mac_string_free`.
+ */
+char *totaldrop_mac_ingest_handoff_json(
+    const char *envelope_json,
+    const char *activity,
+    uint64_t now_unix_secs,
+    bool verify_on_disk,
+    const char *preferred_langs_json,
+    const char *numeric_locale
+);
+
+/**
+ * Plans a privacy-hardened background macOS notification strictly in Rust
+ * (background-only, zero plaintext or English technical error leakage).
+ * Caller must free the returned pointer with `totaldrop_mac_string_free`.
+ */
+char *totaldrop_mac_plan_notification_json(
+    const char *event_kind,
+    bool is_sender,
+    bool is_text,
+    const char *headline,
+    const char *summary,
+    bool app_is_active,
+    const char *preferred_langs_json,
+    const char *numeric_locale
+);
+
+/**
+ * Evaluates macOS keep-awake (`IOPMAssertion`) and graceful quit confirmation
+ * policy for `phase` strictly in Rust.
+ * Caller must free the returned pointer with `totaldrop_mac_string_free`.
+ */
+char *totaldrop_mac_lifecycle_policy_json(
+    const char *phase,
+    const char *preferred_langs_json,
+    const char *numeric_locale
+);
+
+/**
  * Starts an asynchronous file/folder send session on the background Tokio
  * runtime. `paths_json` must be a JSON array of local filesystem path strings.
  * `config_json` is an optional JSON object overriding rendezvous/relay/stun,

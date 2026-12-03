@@ -120,6 +120,47 @@ def verify_native_binary(
             raise ValueError(f"{label} does not reference _NSExtensionMain entry point")
 
 
+RESTRICTED_PROFILE_ENTITLEMENT_PREFIXES: tuple[str, ...] = (
+    "com.apple.security.application-groups",
+    "com.apple.developer.associated-domains",
+    "keychain-access-groups",
+)
+
+
+def verify_entitlements_profile_pairing(
+    bundle_path: Path,
+    entitlements: dict[str, object],
+    label: str,
+) -> None:
+    """Fail if a bundle claims App Group or other profile-restricted entitlements without Contents/embedded.provisionprofile."""
+    claimed_restricted = [
+        key
+        for key in entitlements
+        if any(key.startswith(prefix) for prefix in RESTRICTED_PROFILE_ENTITLEMENT_PREFIXES)
+    ]
+    if claimed_restricted:
+        profile_path = bundle_path / "Contents" / "embedded.provisionprofile"
+        if not profile_path.is_file() or profile_path.stat().st_size == 0:
+            raise ValueError(
+                f"{label} claims profile-restricted entitlement(s) {claimed_restricted!r} "
+                f"without non-empty {profile_path} (causes amfid SIGKILL on macOS)"
+            )
+
+
+def read_codesign_entitlements(bundle_path: Path) -> dict[str, object]:
+    proc = subprocess.run(
+        ["codesign", "-d", "--entitlements", ":-", "--xml", str(bundle_path)],
+        capture_output=True,
+        check=False,
+    )
+    raw = proc.stdout.strip()
+    if not raw or b"<plist" not in raw:
+        return {}
+    xml_start = raw.index(b"<?xml") if b"<?xml" in raw else raw.index(b"<plist")
+    parsed = plistlib.loads(raw[xml_start:])
+    return parsed if isinstance(parsed, dict) else {}
+
+
 def verify_bundle(
     app_bundle: Path,
     expected_version: str,
@@ -134,8 +175,10 @@ def verify_bundle(
     icns_path = contents / "Resources" / "AppIcon.icns"
     xcstrings_path = contents / "Resources" / "Localizable.xcstrings"
     aasa_path = contents / "Resources" / "apple-app-site-association"
-    ext_contents = contents / "PlugIns" / "FinderShareExtension.appex" / "Contents"
+    ext_root = contents / "PlugIns" / "FinderShareExtension.appex"
+    ext_contents = ext_root / "Contents"
     ext_plist_path = ext_contents / "Info.plist"
+    ext_exe_path = ext_contents / "MacOS" / "FinderShareExtension"
 
     for req in (
         info_plist_path,
@@ -145,6 +188,7 @@ def verify_bundle(
         xcstrings_path,
         aasa_path,
         ext_plist_path,
+        ext_exe_path,
     ):
         if not req.is_file() or req.stat().st_size == 0:
             raise ValueError(f"missing or empty bundle component: {req}")
@@ -170,6 +214,18 @@ def verify_bundle(
         raise ValueError(f"LSMinimumSystemVersion must be '15.0', got {plist.get('LSMinimumSystemVersion')!r}")
     if plist.get("LSFileQuarantineEnabled") is not True:
         raise ValueError("Info.plist must set LSFileQuarantineEnabled=true for macOS Gatekeeper quarantine")
+    if not str(plist.get("NSLocalNetworkUsageDescription", "")).strip():
+        raise ValueError("Info.plist missing NSLocalNetworkUsageDescription for macOS 15 LAN P2P")
+
+    doc_types = plist.get("CFBundleDocumentTypes") or []
+    doc_utis = {u for dt in doc_types for u in dt.get("LSItemContentTypes", [])}
+    if "public.item" not in doc_utis:
+        raise ValueError("Info.plist missing CFBundleDocumentTypes public.item for Dock drops")
+
+    services = plist.get("NSServices") or []
+    service_msgs = {s.get("NSMessage") for s in services if isinstance(s, dict)}
+    if not {"sendFilesFromService", "sendTextFromService"}.issubset(service_msgs):
+        raise ValueError(f"Info.plist missing required NSServices handlers, found {service_msgs!r}")
 
     url_types = plist.get("CFBundleURLTypes") or []
     schemes = [s for ut in url_types for s in ut.get("CFBundleURLSchemes", [])]
@@ -184,6 +240,8 @@ def verify_bundle(
         raise ValueError(
             f"extension CFBundleExecutable must be 'FinderShareExtension' (not a dylib), got {ext_exe_name!r}"
         )
+    if ext_plist.get("CFBundlePackageType") != "XPC!":
+        raise ValueError(f"unexpected extension CFBundlePackageType: {ext_plist.get('CFBundlePackageType')!r}")
     ext_exe_path = ext_contents / "MacOS" / str(ext_exe_name)
     if not ext_exe_path.is_file() or ext_exe_path.stat().st_size == 0:
         raise ValueError(f"missing or empty extension executable: {ext_exe_path}")
@@ -191,6 +249,16 @@ def verify_bundle(
         raise ValueError("extension CFBundleShortVersionString mismatch")
     if str(ext_plist.get("CFBundleVersion", "")) != expected_build:
         raise ValueError("extension CFBundleVersion mismatch")
+    ns_ext = ext_plist.get("NSExtension") or {}
+    if ns_ext.get("NSExtensionPointIdentifier") != "com.apple.share-services":
+        raise ValueError("extension missing com.apple.share-services point identifier")
+    if ns_ext.get("NSExtensionPrincipalClass") != "TotalDropShareViewController":
+        raise ValueError(
+            f"unexpected NSExtensionPrincipalClass: {ns_ext.get('NSExtensionPrincipalClass')!r}"
+        )
+    act_rule = (ns_ext.get("NSExtensionAttributes") or {}).get("NSExtensionActivationRule") or {}
+    if act_rule.get("NSExtensionActivationSupportsText") is not True:
+        raise ValueError("FinderShareExtension missing NSExtensionActivationSupportsText=true")
 
     verify_macho_magic(exe_path, "TotalDropMac")
     verify_macho_magic(ext_exe_path, "FinderShareExtension")
@@ -216,8 +284,23 @@ def verify_bundle(
         )
 
         subprocess.run(
+            ["codesign", "--verify", "--strict", "--verbose=2", str(ext_root)],
+            check=True,
+        )
+        subprocess.run(
             ["codesign", "--verify", "--deep", "--strict", "--verbose=2", str(app_bundle)],
             check=True,
+        )
+
+        verify_entitlements_profile_pairing(
+            app_bundle,
+            read_codesign_entitlements(app_bundle),
+            "TotalDrop.app",
+        )
+        verify_entitlements_profile_pairing(
+            ext_root,
+            read_codesign_entitlements(ext_root),
+            "FinderShareExtension.appex",
         )
 
 
@@ -257,7 +340,8 @@ def run_self_test() -> None:
         app = Path(tmp) / "TotalDrop.app"
         (app / "Contents" / "MacOS").mkdir(parents=True)
         (app / "Contents" / "Resources").mkdir(parents=True)
-        ext_macos_dir = app / "Contents" / "PlugIns" / "FinderShareExtension.appex" / "Contents" / "MacOS"
+        ext_root = app / "Contents" / "PlugIns" / "FinderShareExtension.appex"
+        ext_macos_dir = ext_root / "Contents" / "MacOS"
         ext_macos_dir.mkdir(parents=True)
         (app / "Contents" / "MacOS" / "TotalDropMac").write_bytes(b"\xcf\xfa\xed\xfe\x00" * 16)
         ext_bin = ext_macos_dir / "FinderShareExtension"
@@ -268,7 +352,7 @@ def run_self_test() -> None:
             ("target-arm64/Info.plist", app / "Contents" / "Info.plist"),
             (
                 "target-arm64/FinderShareExtension-Info.plist",
-                app / "Contents" / "PlugIns" / "FinderShareExtension.appex" / "Contents" / "Info.plist",
+                ext_root / "Contents" / "Info.plist",
             ),
         ):
             raw = (repo / src).read_text(encoding="utf-8")
@@ -291,6 +375,37 @@ def run_self_test() -> None:
         )
         verify_bundle(app, "0.3.0-beta.6", "6", check_native=False)
 
+        # Entitlement / provisioning-profile pairing self-tests:
+        # 1. Direct Developer ID entitlements need no embedded.provisionprofile.
+        direct_app_ent = plistlib.loads((repo / "target-arm64/entitlements-direct.plist").read_bytes())
+        direct_ext_ent = plistlib.loads(
+            (repo / "target-arm64/FinderShareExtension-entitlements.plist").read_bytes()
+        )
+        verify_entitlements_profile_pairing(app, direct_app_ent, "TotalDrop.app")
+        verify_entitlements_profile_pairing(ext_root, direct_ext_ent, "FinderShareExtension.appex")
+
+        # 2. Opt-in App Group entitlements WITHOUT Contents/embedded.provisionprofile MUST fail.
+        sandbox_app_ent = plistlib.loads((repo / "target-arm64/entitlements.plist").read_bytes())
+        sandbox_ext_ent = plistlib.loads(
+            (repo / "target-arm64/FinderShareExtension.entitlements.plist").read_bytes()
+        )
+        for target_bundle, ent_dict, label in (
+            (app, sandbox_app_ent, "TotalDrop.app"),
+            (ext_root, sandbox_ext_ent, "FinderShareExtension.appex"),
+        ):
+            try:
+                verify_entitlements_profile_pairing(target_bundle, ent_dict, label)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError(
+                    f"expected {label} with application-groups and no embedded.provisionprofile to fail"
+                )
+            profile_file = target_bundle / "Contents" / "embedded.provisionprofile"
+            profile_file.write_bytes(b"synthetic-profile-bytes")
+            verify_entitlements_profile_pairing(target_bundle, ent_dict, label)
+            profile_file.unlink()
+
         # Negative test: empty extension MacOS directory must be rejected.
         ext_bin.unlink()
         try:
@@ -302,7 +417,7 @@ def run_self_test() -> None:
         ext_bin.write_bytes(b"\xcf\xfa\xed\xfe\x00" * 16)
 
         # Negative test: dylib declared as extension CFBundleExecutable must be rejected.
-        ext_plist_file = app / "Contents" / "PlugIns" / "FinderShareExtension.appex" / "Contents" / "Info.plist"
+        ext_plist_file = ext_root / "Contents" / "Info.plist"
         orig_ext_plist = ext_plist_file.read_text(encoding="utf-8")
         ext_plist_file.write_text(
             orig_ext_plist.replace(
