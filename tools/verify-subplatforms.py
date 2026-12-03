@@ -68,15 +68,17 @@ def main() -> int:
         subprocess.run(["sh", build_rel, "--check-recipe"], cwd=REPO_ROOT, check=True, stdout=subprocess.DEVNULL)
         subprocess.run(["sh", verify_rel, "--check-recipe"], cwd=REPO_ROOT, check=True, stdout=subprocess.DEVNULL)
 
-        # End-to-end staged archive build + SHA256SUMS verification on portable tar.gz units
-        if fmt in ("tar-gz", "static-tar-gz", "wasm32-simd128", "wasm32-baseline") and shutil.which("tar") and shutil.which("sha256sum"):
+        # End-to-end staged archive build + SHA256SUMS verification on portable tar.gz & Homebrew Cask units
+        if fmt in ("homebrew", "tar-gz", "static-tar-gz", "wasm32-simd128", "wasm32-baseline"):
             with tempfile.TemporaryDirectory() as tmp:
                 tmp_path = Path(tmp)
                 stage_in = tmp_path / "stage"
                 out_dir = tmp_path / "out"
                 stage_in.mkdir()
-                (stage_in / "totaldrop").write_bytes(b"#!/bin/sh\necho totaldrop\n")
-                (stage_in / "totaldrop.wasm").write_bytes(b"\x00asm\x01\x00\x00\x00")
+                (stage_in / "SHA256SUMS").write_text(
+                    f"{'a' * 64}  TotalDrop-0.3.0-beta.6-{arch}.dmg\n",
+                    encoding="utf-8",
+                )
                 subprocess.run(
                     ["sh", build_rel, "--package-staged", stage_in.as_posix(), out_dir.as_posix()],
                     cwd=REPO_ROOT,

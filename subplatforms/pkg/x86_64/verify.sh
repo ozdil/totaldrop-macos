@@ -22,8 +22,16 @@ if [ "${1:-}" = "--check-recipe" ]; then
 fi
 
 ART_DIR="${1:?usage: verify.sh [--check-recipe | <artifact-dir>]}"
-[ -f "$ART_DIR/TotalDrop-0.3.0-beta.6-x86_64.pkg" ] || { echo "missing artifact $ART_DIR/TotalDrop-0.3.0-beta.6-x86_64.pkg" >&2; exit 1; }
-[ -s "$ART_DIR/TotalDrop-0.3.0-beta.6-x86_64.pkg" ] || { echo "empty artifact $ART_DIR/TotalDrop-0.3.0-beta.6-x86_64.pkg" >&2; exit 1; }
+ARTIFACT="$ART_DIR/TotalDrop-0.3.0-beta.6-x86_64.pkg"
+[ -f "$ARTIFACT" ] || { echo "missing artifact $ARTIFACT" >&2; exit 1; }
+[ -s "$ARTIFACT" ] || { echo "empty artifact $ARTIFACT" >&2; exit 1; }
 [ -f "$ART_DIR/SHA256SUMS" ] || { echo "missing $ART_DIR/SHA256SUMS" >&2; exit 1; }
-(cd "$ART_DIR" && sha256sum -c SHA256SUMS)
-echo "artifact verified: $ART_DIR/TotalDrop-0.3.0-beta.6-x86_64.pkg"
+if command -v shasum >/dev/null 2>&1; then
+  (cd "$ART_DIR" && shasum -a 256 -c SHA256SUMS)
+else
+  (cd "$ART_DIR" && sha256sum -c SHA256SUMS)
+fi
+python3 "$REPO_ROOT/tools/verify-macos-bundle.py" \
+  --pkg "$ARTIFACT" \
+  --sha256sums "$ART_DIR/SHA256SUMS"
+echo "artifact verified: $ARTIFACT"

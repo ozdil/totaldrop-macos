@@ -22,30 +22,23 @@ if [ "${1:-}" = "--check-recipe" ]; then
 fi
 
 if [ "${1:-}" = "--package-staged" ]; then
-  STAGE_IN="${2:?missing staging input directory}"
+  STAGE_IN="${2:?missing staging input directory containing TotalDrop.app}"
   OUT_DIR="${3:?missing output directory}"
+  APP_IN="$STAGE_IN/TotalDrop.app"
+  [ -d "$APP_IN" ] || { echo "error: expected staged bundle at $APP_IN" >&2; exit 1; }
   mkdir -p "$OUT_DIR"
-  stage_root=$(mktemp -d)
-  trap 'rm -rf "$stage_root"' EXIT
-  cp -R "$STAGE_IN/." "$stage_root/" 2>/dev/null || true
-  printf 'unit=%s\narch=%s\nformat=%s\ntarget=%s\n' "macos-dmg-arm64" "arm64" "dmg" "aarch64-apple-darwin" >"$stage_root/BUILD_METADATA.txt"
-  tar --sort=name --mtime="@${SOURCE_DATE_EPOCH:-1760000000}" --owner=0 --group=0 --numeric-owner -cf - -C "$stage_root" . | gzip -n >"$OUT_DIR/TotalDrop-0.3.0-beta.6-arm64.dmg"
-  (cd "$OUT_DIR" && sha256sum "TotalDrop-0.3.0-beta.6-arm64.dmg" >SHA256SUMS)
+  bash "$DELEGATE" "$OUT_DIR" "$APP_IN"
   echo "packaged macos-dmg-arm64 -> $OUT_DIR/TotalDrop-0.3.0-beta.6-arm64.dmg"
   exit 0
 fi
 
 OUT_DIR="${1:-$REPO_ROOT/dist/dmg/arm64}"
 mkdir -p "$OUT_DIR"
-
-case "$DELEGATE" in
-  *.sh)
-    sh "$DELEGATE"
-    ;;
-  *.ps1)
-    pwsh -NoProfile -File "$DELEGATE"
-    ;;
-  *)
-    echo "Verified delegate configuration: $DELEGATE (Rust target: aarch64-apple-darwin)"
-    ;;
-esac
+bash "$REPO_ROOT/target-arm64/build.sh"
+bash "$REPO_ROOT/target-arm64/codesign-and-notarize.sh" "$REPO_ROOT/dist/arm64/TotalDrop.app"
+bash "$DELEGATE" "$OUT_DIR" "$REPO_ROOT/dist/arm64/TotalDrop.app"
+if [ -n "${APPLE_DEVELOPER_ID_APPLICATION:-}" ] && [ -n "${APPLE_ASC_KEY_PATH:-}" ]; then
+  bash "$REPO_ROOT/target-arm64/codesign-and-notarize.sh" \
+    --notarize-only "$OUT_DIR/TotalDrop-0.3.0-beta.6-arm64.dmg"
+  (cd "$OUT_DIR" && shasum -a 256 "TotalDrop-0.3.0-beta.6-arm64.dmg" > SHA256SUMS)
+fi

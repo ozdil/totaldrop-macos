@@ -12,6 +12,7 @@ on:
   pull_request:
     paths:
       - "subplatforms/dmg/x86_64/**"
+      - "target-x86_64/create-dmg.sh"
       - ".github/workflows/pkg-dmg-x86_64.yml"
   workflow_dispatch:
 
@@ -30,26 +31,36 @@ jobs:
       contents: read
       id-token: write
       attestations: write
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "15.0"
+      SOURCE_DATE_EPOCH: "1760000000"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Install the pinned Rust toolchain and x86_64 target
+        shell: bash
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustup target add x86_64-apple-darwin
       - name: Validate isolated sub-platform recipe (macos-dmg-x86_64)
         shell: bash
         run: |
           sh subplatforms/dmg/x86_64/build.sh --check-recipe
           sh subplatforms/dmg/x86_64/verify.sh --check-recipe
-      - name: Stage deterministic sub-platform artifact & SHA256SUMS
+      - name: Build real UDZO .dmg & verify bundle + SHA256SUMS
         shell: bash
-        env:
-          SOURCE_DATE_EPOCH: "1760000000"
         run: |
-          stage_dir="$RUNNER_TEMP/stage-dmg-x86_64"
           out_dir="$RUNNER_TEMP/dist-dmg-x86_64"
-          mkdir -p "$stage_dir" "$out_dir"
-          printf 'unit=%s\nsha=%s\n' "macos-dmg-x86_64" "$GITHUB_SHA" >"$stage_dir/SOURCE_COMMIT.txt"
-          sh subplatforms/dmg/x86_64/build.sh --package-staged "$stage_dir" "$out_dir"
+          mkdir -p "$out_dir"
+          sh subplatforms/dmg/x86_64/build.sh "$out_dir"
           sh subplatforms/dmg/x86_64/verify.sh "$out_dir"
+          python3 tools/verify-macos-bundle.py \
+            --app dist/x86_64/TotalDrop.app \
+            --arch x86_64 \
+            --check-native \
+            --dmg "$out_dir/TotalDrop-0.3.0-beta.6-x86_64.dmg" \
+            --sha256sums "$out_dir/SHA256SUMS"
       - name: Upload sub-platform artifact & SHA256SUMS
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
