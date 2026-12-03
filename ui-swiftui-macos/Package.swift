@@ -56,6 +56,7 @@ let package = Package(
             linkerSettings: [
                 .linkedFramework("AppKit"),
                 .linkedFramework("SwiftUI"),
+                .linkedFramework("UserNotifications"),
                 .linkedFramework("IOKit"),
                 .linkedFramework("Vision"),
                 .linkedFramework("CoreImage"),
@@ -67,6 +68,7 @@ let package = Package(
         ),
         .executableTarget(
             name: "FinderShareExtension",
+            dependencies: ["CTotalDropMacFFI"],
             path: "Sources/FinderShareExtension",
             swiftSettings: [
                 .swiftLanguageMode(.v6),
@@ -76,6 +78,9 @@ let package = Package(
                 .linkedFramework("AppKit"),
                 .linkedFramework("SwiftUI"),
                 .linkedFramework("UniformTypeIdentifiers"),
+                .linkedFramework("Security"),
+                .linkedFramework("SystemConfiguration"),
+                .linkedFramework("CoreFoundation"),
             ]
         ),
         .testTarget(

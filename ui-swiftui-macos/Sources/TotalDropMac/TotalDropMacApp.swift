@@ -89,6 +89,31 @@ public enum MacTransferPhase: Equatable, Sendable {
             return "transfer_running"
         }
     }
+
+    public var policyPhaseName: String {
+        switch self {
+        case .idle:
+            return "idle"
+        case .preparing:
+            return "preparing"
+        case .waitingForReceiver:
+            return "waiting_for_receiver"
+        case .waitingForAccept:
+            return "waiting_for_accept"
+        case .connecting:
+            return "connecting"
+        case .offerPending:
+            return "offer_pending"
+        case .declining:
+            return "declining"
+        case .transferring:
+            return "transferring"
+        case .completed:
+            return "completed"
+        case .failed:
+            return "failed"
+        }
+    }
 }
 
 /// Retains macOS security-scoped file access obtained from `.fileImporter` across
@@ -193,7 +218,13 @@ public final class MacAppModel {
         }
     }
     public var receiveInputCode: String = ""
-    public var phase: MacTransferPhase = .idle
+    public var phase: MacTransferPhase = .idle {
+        didSet {
+            if !isInitializing {
+                syncSleepAssertion()
+            }
+        }
+    }
     public var transientBanner: String?
 
     // Network, privacy, destination, and locale settings persisted in macOS UserDefaults.
@@ -216,6 +247,9 @@ public final class MacAppModel {
 
     private let bridge: any MacBridgeProtocol
     private let settingsStore: MacSettingsStore
+    private let handoffStore: MacHandoffStore
+    private let notificationService: MacNotificationService
+    private let isAppForegroundProvider: @MainActor () -> Bool
     private let systemPreferredLanguages: [String]
     private let numericLocale: String?
     private let stopNoticeGraceDuration: Duration
@@ -226,17 +260,26 @@ public final class MacAppModel {
     private var pendingTeardownTasks: [Task<Void, Never>] = []
     private var activeVerificationWords: [String] = []
     private var activeOfferIsText: Bool = false
+    private var activeSessionIsSender: Bool = false
+    private var lastHandledURLString: String?
+    private var lastHandledURLAt: Date?
     private var isInitializing: Bool = true
 
     public init(
         bridge: any MacBridgeProtocol = LiveRustMacBridge(),
         settingsStore: MacSettingsStore = MacSettingsStore(),
+        handoffStore: MacHandoffStore = MacHandoffStore(),
+        notificationService: MacNotificationService? = nil,
+        isAppForegroundProvider: (@MainActor () -> Bool)? = nil,
         preferredLanguages: [String] = Locale.preferredLanguages,
         numericLocale: String? = Locale.current.identifier,
         stopNoticeGraceDuration: Duration = .seconds(2)
     ) {
         self.bridge = bridge
         self.settingsStore = settingsStore
+        self.handoffStore = handoffStore
+        self.notificationService = notificationService ?? MacNotificationService(bridge: bridge)
+        self.isAppForegroundProvider = isAppForegroundProvider ?? { NSApp?.isActive ?? false }
         let baseLanguages = preferredLanguages.isEmpty ? ["en"] : preferredLanguages
         self.systemPreferredLanguages = baseLanguages
         self.numericLocale = numericLocale
@@ -429,15 +472,63 @@ public final class MacAppModel {
         }
     }
 
+    /// Evaluates keep-awake (`IOPMAssertion`, `#340`) and quit-confirmation policy strictly via Rust.
+    public func evaluateLifecyclePolicy() -> RustLifecyclePolicy {
+        if let policy = bridge.lifecyclePolicy(
+            phase: phase.policyPhaseName,
+            preferredLanguages: activePreferredLanguages,
+            numericLocale: numericLocale
+        ) {
+            return policy
+        }
+        let busy = phase.isBusy
+        return RustLifecyclePolicy(
+            ok: true,
+            holdWakeLock: busy,
+            wakeLockReason: t("keepAwakeReason", fallback: "TotalDrop is sending or receiving files"),
+            confirmOnQuit: busy,
+            quitTitle: busy ? t("cancelTransferTitle", fallback: "Stop this transfer?") : nil,
+            quitBody: busy
+                ? t("cancelTransferBody", fallback: "The other side will be told the transfer stopped.")
+                : nil,
+            keepGoingLabel: busy ? t("keepGoing", fallback: "Keep going") : nil,
+            stopLabel: busy ? t("stop", fallback: "Stop") : nil
+        )
+    }
+
+    /// Synchronizes `IOPMAssertion` idle-sleep prevention with the Rust lifecycle policy.
+    public func syncSleepAssertion() {
+        let policy = evaluateLifecyclePolicy()
+        if policy.holdWakeLock {
+            sleepAssertion.acquire(reason: policy.wakeLockReason)
+        } else {
+            sleepAssertion.release()
+        }
+    }
+
     /// Routes an incoming `totaldrop://r/<code>`, `totaldrop://share-handoff`,
     /// or `https://totaldrop.app/r#<code>` Universal Link strictly through Rust.
     public func handleIncomingURL(_ url: URL) {
+        guard !url.isFileURL else {
+            return
+        }
         if url.scheme?.lowercased() == "totaldrop" && url.host?.lowercased() == "share-handoff" {
             ingestPendingFinderShareHandoff()
             return
         }
+        let raw = url.absoluteString
+        let now = Date()
+        if lastHandledURLString == raw,
+           let lastAt = lastHandledURLAt,
+           now.timeIntervalSince(lastAt) < 0.75
+        {
+            return
+        }
+        lastHandledURLString = raw
+        lastHandledURLAt = now
+
         guard let result = bridge.handleURL(
-            rawURL: url.absoluteString,
+            rawURL: raw,
             activity: phase.bridgeActivityName,
             preferredLanguages: activePreferredLanguages,
             numericLocale: numericLocale
@@ -464,117 +555,143 @@ public final class MacAppModel {
         }
     }
 
-    private func finderSkippedNotice(count: Int) -> String {
-        guard count > 0 else { return "" }
-        let raw = t(
-            "shareSkipped",
-            fallback: "{count, plural, =1{One shared item could not be read and was left out.} other{{count} shared items could not be read and were left out.}}"
-        )
-        let selector = count == 1 ? "=1{" : "other{"
-        if let start = raw.range(of: selector) {
-            var cursor = start.upperBound
-            var depth = 1
-            while cursor < raw.endIndex {
-                let ch = raw[cursor]
-                if ch == "{" { depth += 1 }
-                else if ch == "}" {
-                    depth -= 1
-                    if depth == 0 {
-                        return String(raw[start.upperBound..<cursor])
-                            .replacingOccurrences(of: "{count}", with: String(count))
-                    }
-                }
-                cursor = raw.index(after: cursor)
-            }
+    /// Consumes a pending versioned handoff envelope written by `FinderShareExtension`
+    /// (`~/Library/Application Support/TotalDrop/handoff.json` or App Group fallback)
+    /// and routes it strictly through Rust TTL, size, and busy-window guards.
+    public func ingestPendingFinderShareHandoff(
+        nowUnixSecs: UInt64? = nil,
+        verifyOnDisk: Bool = true
+    ) {
+        switch handoffStore.consumeEnvelopeDetailed() {
+        case .envelope(let rawEnvelope):
+            ingestHandoffEnvelope(
+                rawEnvelope,
+                nowUnixSecs: nowUnixSecs ?? Self.currentUnixSeconds(),
+                verifyOnDisk: verifyOnDisk
+            )
+            return
+        case .permissionDenied:
+            let denied = t(
+                "causeNoPermission",
+                fallback: "TotalDrop is not allowed to read or write a file or folder it needs."
+            )
+            let hint = t(
+                "sendDropHint",
+                fallback: "You can also drag files onto this window."
+            )
+            transientBanner = "\(denied) \(hint)"
+            return
+        case .empty:
+            break
         }
-        return count == 1
-            ? "One shared item could not be read and was left out."
-            : "\(count) shared items could not be read and were left out."
+        let legacyURLs = handoffStore.consumeLegacyURLs()
+        if !legacyURLs.isEmpty {
+            handleExternalFileURLs(legacyURLs, verifyOnDisk: verifyOnDisk)
+        }
     }
 
-    /// Consumes URLs (preferring security-scoped bookmarks) handed off by
-    /// `FinderShareExtension` through the shared App Group.
-    public func ingestPendingFinderShareHandoff() {
-        guard let defaults = UserDefaults(suiteName: "group.app.totaldrop.mac") else {
-            return
-        }
-        let bookmarks = defaults.array(forKey: "pendingFinderShareBookmarks") as? [Data]
-        let rawStrings = defaults.stringArray(forKey: "pendingFinderShareURLs")
-        let finderSkipped = max(0, defaults.integer(forKey: "pendingFinderSkippedCount"))
-        let hasPayloads = (bookmarks?.isEmpty == false) || (rawStrings?.isEmpty == false)
-        guard hasPayloads || finderSkipped > 0 else {
-            return
-        }
-        defaults.removeObject(forKey: "pendingFinderShareBookmarks")
-        defaults.removeObject(forKey: "pendingFinderShareURLs")
-        defaults.removeObject(forKey: "pendingFinderSkippedCount")
-
-        let skippedText = finderSkipped > 0 ? finderSkippedNotice(count: finderSkipped) : nil
-        guard hasPayloads else {
-            transientBanner = skippedText
+    /// Validates and routes a raw JSON handoff envelope through Rust (`totaldrop_mac_ingest_handoff_json`).
+    public func ingestHandoffEnvelope(
+        _ rawEnvelope: String,
+        nowUnixSecs: UInt64 = MacAppModel.currentUnixSeconds(),
+        verifyOnDisk: Bool = true
+    ) {
+        guard let result = bridge.ingestHandoff(
+            envelopeJson: rawEnvelope,
+            activity: phase.bridgeActivityName,
+            nowUnixSecs: nowUnixSecs,
+            verifyOnDisk: verifyOnDisk,
+            preferredLanguages: activePreferredLanguages,
+            numericLocale: numericLocale
+        ) else {
+            transientBanner = t("sendAddFailed", fallback: "The files could not be added.")
             return
         }
 
-        if let bookmarks, !bookmarks.isEmpty {
-            var resolved: [URL] = []
-            var scoped: [URL] = []
-            if let rawStrings, bookmarks.count == rawStrings.count {
-                for (data, raw) in zip(bookmarks, rawStrings) {
-                    if !data.isEmpty, let url = Self.resolveBookmark(data) {
-                        resolved.append(url)
-                        scoped.append(url)
-                    } else if let url = URL(string: raw) {
-                        resolved.append(url)
-                    }
-                }
+        switch result.outcome {
+        case "open_send_files":
+            guard let batch = result.batch else { return }
+            if selectedFiles.isEmpty {
+                applyValidatedFinderBatch(batch)
             } else {
-                for data in bookmarks where !data.isEmpty {
-                    if let url = Self.resolveBookmark(data) {
-                        resolved.append(url)
-                        scoped.append(url)
-                    }
-                }
-                if resolved.isEmpty, let rawStrings, !rawStrings.isEmpty {
-                    resolved = rawStrings.compactMap(URL.init(string:))
+                let incomingURLs = batch.accepted.map { URL(fileURLWithPath: $0.path) }
+                addSharedFileURLs(incomingURLs, verifyOnDisk: verifyOnDisk)
+                if transientBanner == nil, let notice = batch.notice {
+                    transientBanner = notice
                 }
             }
-            if !resolved.isEmpty {
-                for url in scoped {
-                    securityScopes.acquire(url)
-                }
-                addSharedFileURLs(
-                    resolved,
-                    verifyOnDisk: true,
-                    securityScoped: false,
-                    extraNotice: skippedText
-                )
+        case "open_send_text":
+            guard let text = result.text, !text.isEmpty else { return }
+            selectedTab = .send
+            sendTextMode = true
+            textPayload = text
+            transientBanner = nil
+        case "open_receive":
+            guard let displayCode = result.displayCode, !displayCode.isEmpty else {
+                transientBanner = t("errorInvalidCode", fallback: "That code is not valid.")
                 return
             }
-        }
-        if let rawStrings, !rawStrings.isEmpty {
-            let urls = rawStrings.compactMap(URL.init(string:))
-            addSharedFileURLs(urls, verifyOnDisk: true, extraNotice: skippedText)
-        } else if let skippedText {
-            transientBanner = skippedText
+            transientBanner = nil
+            selectedTab = .receive
+            receiveInputCode = displayCode
+        case "busy":
+            transientBanner = result.message
+                ?? t("shareBusy", fallback: "A transfer is still running. Wait for it to finish or stop it, then share again.")
+        case "expired":
+            break
+        default:
+            if let message = result.message, !message.isEmpty {
+                transientBanner = message
+            }
         }
     }
 
-    private static func resolveBookmark(_ data: Data) -> URL? {
-        var stale = false
-        if let url = try? URL(
-            resolvingBookmarkData: data,
-            options: [.withSecurityScope, .withoutUI],
-            relativeTo: nil,
-            bookmarkDataIsStale: &stale
-        ) {
-            return url
+    /// Routes external `file://` URLs from Dock icon drops or macOS Finder Services
+    /// through the Rust handoff encoder and validator.
+    public func handleExternalFileURLs(_ urls: [URL], verifyOnDisk: Bool = true) {
+        let now = Self.currentUnixSeconds()
+        guard let encoded = bridge.encodeHandoff(
+            kind: "files",
+            items: urls.map(\.absoluteString),
+            text: nil,
+            url: nil,
+            nowUnixSecs: now
+        ), encoded.ok, let envelope = encoded.envelopeJson else {
+            transientBanner = t("sendAddFailed", fallback: "The files could not be added.")
+            return
         }
-        return try? URL(
-            resolvingBookmarkData: data,
-            options: [.withoutUI],
-            relativeTo: nil,
-            bookmarkDataIsStale: &stale
-        )
+        ingestHandoffEnvelope(envelope, nowUnixSecs: now, verifyOnDisk: verifyOnDisk)
+    }
+
+    /// Routes external plain text from macOS Services ("Send with TotalDrop") through
+    /// the Rust handoff encoder and `MAX_TEXT` / Bidi validator.
+    public func handleExternalSharedText(_ rawText: String) {
+        let now = Self.currentUnixSeconds()
+        guard let encoded = bridge.encodeHandoff(
+            kind: "text",
+            items: [],
+            text: rawText,
+            url: nil,
+            nowUnixSecs: now
+        ), encoded.ok, let envelope = encoded.envelopeJson else {
+            if let check = bridge.inspectSendText(
+                rawText,
+                preferredLanguages: activePreferredLanguages,
+                numericLocale: numericLocale
+            ), check.tooLong {
+                transientBanner = check.tooLongMessage
+                    ?? t("sendTextTooLong", fallback: "A text can be at most 1 MB. Send a longer one as a file.")
+            } else {
+                transientBanner = t("sendAddFailed", fallback: "The files could not be added.")
+            }
+            return
+        }
+        ingestHandoffEnvelope(envelope, nowUnixSecs: now, verifyOnDisk: false)
+    }
+
+    nonisolated public static func currentUnixSeconds() -> UInt64 {
+        let secs = Date().timeIntervalSince1970
+        return secs > 0 ? UInt64(secs) : 0
     }
 
     /// Extracts a normalized transfer code from Universal Links, custom URLs,
@@ -639,6 +756,10 @@ public final class MacAppModel {
             return
         }
 
+        applyValidatedFinderBatch(batch)
+    }
+
+    private func applyValidatedFinderBatch(_ batch: RustFinderBatch) {
         var nextURLs: [URL] = []
         var nextSizes: [URL: UInt64] = [:]
         for item in batch.accepted {
@@ -775,7 +896,7 @@ public final class MacAppModel {
         transientBanner = nil
         activeVerificationWords = []
         activeOfferIsText = sendTextMode
-        sleepAssertion.acquire(reason: t("keepAwakeReason", fallback: "TotalDrop is sending or receiving files"))
+        activeSessionIsSender = true
         phase = .preparing
         startPolling(handle: handle)
     }
@@ -815,7 +936,7 @@ public final class MacAppModel {
         transientBanner = nil
         activeVerificationWords = []
         activeOfferIsText = false
-        sleepAssertion.acquire(reason: t("keepAwakeReason", fallback: "TotalDrop is sending or receiving files"))
+        activeSessionIsSender = false
         phase = .connecting(code: trimmed)
         startPolling(handle: handle)
     }
@@ -877,8 +998,10 @@ public final class MacAppModel {
         let handle = activeSessionHandle
         activeSessionHandle = nil
         activeVerificationWords = []
-        sleepAssertion.release()
+        lastHandledURLString = nil
+        lastHandledURLAt = nil
         phase = .idle
+        syncSleepAssertion()
 
         if let handle {
             _ = bridge.stopSession(handle: handle)
@@ -989,6 +1112,16 @@ public final class MacAppModel {
                 moreNamesLine: moreNamesLine,
                 hasHiddenControls: hasHiddenControls
             )
+            _ = notificationService.notifyIfAppropriate(
+                eventKind: "offer_ready",
+                isSender: false,
+                isText: isText,
+                headline: headline,
+                summary: summaryLine,
+                appIsActive: isAppForegroundProvider(),
+                preferredLanguages: activePreferredLanguages,
+                numericLocale: numericLocale
+            )
         case .progress(let doneBytes, let totalBytes, let percentValue, let percentText, _, _, let fractionText, let menuBarLabel):
             phase = .transferring(
                 doneBytes: doneBytes,
@@ -1028,7 +1161,7 @@ public final class MacAppModel {
             if !summaryText.isEmpty {
                 resolvedSummary = summaryText
             } else if isText {
-                resolvedSummary = selectedTab == .send
+                resolvedSummary = activeSessionIsSender
                     ? t("sendTextDone", fallback: "The text arrived intact.")
                     : t("receiveTextDone", fallback: "Text received and verified")
             } else if filesFailed > 0 {
@@ -1041,7 +1174,7 @@ public final class MacAppModel {
             )?.summary {
                 resolvedSummary = formatted
             } else {
-                resolvedSummary = selectedTab == .send
+                resolvedSummary = activeSessionIsSender
                     ? t("sendDone", fallback: "Sent and verified")
                     : t("receiveDone", fallback: "Received and verified")
             }
@@ -1056,10 +1189,40 @@ public final class MacAppModel {
                     textHadHiddenControls: textHadHiddenControls
                 )
             )
+            _ = notificationService.notifyIfAppropriate(
+                eventKind: "done",
+                isSender: activeSessionIsSender,
+                isText: isText,
+                headline: nil,
+                summary: isText ? nil : resolvedSummary,
+                appIsActive: isAppForegroundProvider(),
+                preferredLanguages: activePreferredLanguages,
+                numericLocale: numericLocale
+            )
         case .declined(_, let headline):
             finishSession(with: .failed(headline: headline, cause: nil, technicalDetail: "Offer declined."))
+            _ = notificationService.notifyIfAppropriate(
+                eventKind: "failed",
+                isSender: activeSessionIsSender,
+                isText: activeOfferIsText,
+                headline: headline,
+                summary: nil,
+                appIsActive: isAppForegroundProvider(),
+                preferredLanguages: activePreferredLanguages,
+                numericLocale: numericLocale
+            )
         case .failed(_, let headline, let cause, let technicalDetail):
             finishSession(with: .failed(headline: headline, cause: cause, technicalDetail: technicalDetail))
+            _ = notificationService.notifyIfAppropriate(
+                eventKind: "failed",
+                isSender: activeSessionIsSender,
+                isText: activeOfferIsText,
+                headline: headline,
+                summary: nil,
+                appIsActive: isAppForegroundProvider(),
+                preferredLanguages: activePreferredLanguages,
+                numericLocale: numericLocale
+            )
         }
     }
 
@@ -1177,34 +1340,15 @@ public final class MacAppModel {
             _ = bridge.destroySession(handle: handle)
             activeSessionHandle = nil
         }
-        sleepAssertion.release()
         phase = terminalPhase
+        syncSleepAssertion()
     }
 }
 
-@MainActor
-final class TotalDropTerminationDelegate: NSObject, NSApplicationDelegate {
-    weak var model: MacAppModel?
-
-    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard let model else {
-            return .terminateNow
-        }
-        model.stopActiveTransfer()
-        guard model.hasPendingTeardowns else {
-            return .terminateNow
-        }
-        Task { @MainActor in
-            await model.awaitPendingTeardowns()
-            sender.reply(toApplicationShouldTerminate: true)
-        }
-        return .terminateLater
-    }
-}
 
 @main
 struct TotalDropMacApp: App {
-    @NSApplicationDelegateAdaptor(TotalDropTerminationDelegate.self) private var appDelegate
+    @NSApplicationDelegateAdaptor(TotalDropAppDelegate.self) private var appDelegate
     @State private var model = MacAppModel()
 
     var body: some Scene {
@@ -1213,9 +1357,10 @@ struct TotalDropMacApp: App {
                 .environment(\.layoutDirection, model.layoutDirection)
                 .frame(minWidth: 660, minHeight: 480)
                 .onAppear {
-                    appDelegate.model = model
+                    appDelegate.attach(model: model)
                 }
                 .onOpenURL { url in
+                    guard !url.isFileURL else { return }
                     model.handleIncomingURL(url)
                 }
                 .onContinueUserActivity(NSUserActivityTypeBrowsingWeb) { activity in
@@ -1312,7 +1457,7 @@ struct MacRootWindowView: View {
 
 struct MacMenuBarContent: View {
     @Bindable var model: MacAppModel
-    let appDelegate: TotalDropTerminationDelegate
+    let appDelegate: TotalDropAppDelegate
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
@@ -1358,7 +1503,7 @@ struct MacMenuBarContent: View {
         }
         Divider()
         Button("Quit TotalDrop") {
-            appDelegate.model = model
+            appDelegate.attach(model: model)
             NSApplication.shared.terminate(nil)
         }
         .keyboardShortcut("q")
