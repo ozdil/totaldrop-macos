@@ -69,6 +69,8 @@ jobs:
         run: |
           python3 tools/render-homebrew-cask.py --check
           python3 tools/render-homebrew-cask.py --self-test
+      - name: Run Tier-5 static contract & Mach-O hardening verifier suite
+        run: python3 tools/e2e/verify_macos_release_suite.py --mode static
       - name: Validate packaging shell script syntax & 6 subplatform units
         run: |
           for script in target-*/*.sh; do
@@ -117,35 +119,19 @@ jobs:
           ./target-arm64/codesign-and-notarize.sh dist/arm64/TotalDrop.app
           ./target-arm64/create-dmg.sh
           ./target-arm64/create-pkg.sh
-          python3 tools/verify-macos-bundle.py \
-            --app dist/arm64/TotalDrop.app \
-            --arch arm64 \
-            --check-native \
-            --dmg dist/arm64/TotalDrop-0.3.0-beta.6-arm64.dmg \
-            --pkg dist/arm64/TotalDrop-0.3.0-beta.6-arm64.pkg \
-            --sha256sums dist/arm64/SHA256SUMS
 
           BUILD_UNIVERSAL=1 ./target-x86_64/build.sh
           ./target-x86_64/codesign-and-notarize.sh dist/x86_64/TotalDrop.app
           ./target-x86_64/create-dmg.sh
           ./target-x86_64/create-pkg.sh
-          python3 tools/verify-macos-bundle.py \
-            --app dist/x86_64/TotalDrop.app \
-            --arch x86_64 \
-            --check-native \
-            --dmg dist/x86_64/TotalDrop-0.3.0-beta.6-x86_64.dmg \
-            --pkg dist/x86_64/TotalDrop-0.3.0-beta.6-x86_64.pkg \
-            --sha256sums dist/x86_64/SHA256SUMS
 
           ./target-arm64/codesign-and-notarize.sh dist/universal/TotalDrop.app
           ./target-arm64/create-universal-packages.sh
-          python3 tools/verify-macos-bundle.py \
-            --app dist/universal/TotalDrop.app \
-            --arch universal \
-            --check-native \
-            --dmg dist/universal/TotalDrop-0.3.0-beta.6-universal.dmg \
-            --pkg dist/universal/TotalDrop-0.3.0-beta.6-universal.pkg \
-            --sha256sums dist/universal/SHA256SUMS
+
+          python3 tools/e2e/verify_macos_release_suite.py \
+            --mode native \
+            --dist dist \
+            --report-out dist/e2e-report.json
 
           cat dist/arm64/SHA256SUMS dist/x86_64/SHA256SUMS > dist/COMBINED_SHA256SUMS
           python3 tools/render-homebrew-cask.py \
