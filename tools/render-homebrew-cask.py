@@ -56,10 +56,15 @@ def render_dual_cask(
 ) -> str:
     arm_sha = validate_sha256(arm64_sha256, "arm64_sha256", allow_placeholder)
     intel_sha = validate_sha256(x86_64_sha256, "x86_64_sha256", allow_placeholder)
-    return (
+    # REUSE-IgnoreStart (the literals below are templates for generated Casks, not this file's tags)
+    header = (
         "# SPDX-FileCopyrightText: 2026 The TotalDrop Contributors\n"
         "# SPDX-License-Identifier: GPL-3.0-or-later\n"
-        "#\n"
+    )
+    # REUSE-IgnoreEnd
+    return (
+        header
+        + "#\n"
         "# Homebrew Cask for TotalDrop on macOS (ADR 0009 & ADR 0015).\n"
         "# Published to totaldrop-app/homebrew-tap with Developer ID + Apple Notary Service.\n"
         "\n"
@@ -111,10 +116,15 @@ def render_single_arch_cask(
     digest = validate_sha256(sha256, f"{arch}_sha256", allow_placeholder)
     ruby_arch = ":arm64" if arch == "arm64" else ":x86_64"
     arch_label = "Apple Silicon" if arch == "arm64" else "Intel Mac"
-    return (
+    # REUSE-IgnoreStart (the literals below are templates for generated Casks, not this file's tags)
+    header = (
         "# SPDX-FileCopyrightText: 2026 The TotalDrop Contributors\n"
         "# SPDX-License-Identifier: GPL-3.0-or-later\n"
-        "#\n"
+    )
+    # REUSE-IgnoreEnd
+    return (
+        header
+        + "#\n"
         f"# {arch_label} ({arch}-apple-darwin) Homebrew Cask recipe for TotalDrop on macOS.\n"
         "\n"
         'cask "totaldrop" do\n'
