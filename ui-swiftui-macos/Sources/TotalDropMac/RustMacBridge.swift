@@ -24,6 +24,7 @@ public struct RustUIBundle: Codable, Equatable, Sendable {
     public let locale: String
     public let isRtl: Bool
     public let isDraft: Bool
+    public let versionLabel: String?
     public let maxTextBytes: UInt64?
     public let textTooLongMessage: String?
     public let strings: [String: String]
@@ -32,6 +33,7 @@ public struct RustUIBundle: Codable, Equatable, Sendable {
         locale: String,
         isRtl: Bool,
         isDraft: Bool,
+        versionLabel: String? = nil,
         maxTextBytes: UInt64? = nil,
         textTooLongMessage: String? = nil,
         strings: [String: String]
@@ -39,6 +41,7 @@ public struct RustUIBundle: Codable, Equatable, Sendable {
         self.locale = locale
         self.isRtl = isRtl
         self.isDraft = isDraft
+        self.versionLabel = versionLabel
         self.maxTextBytes = maxTextBytes
         self.textTooLongMessage = textTooLongMessage
         self.strings = strings
@@ -122,7 +125,19 @@ public struct RustFinderBatch: Codable, Equatable, Sendable {
     public let busy: Bool
     public let accepted: [RustFinderItem]
     public let skipped: [RustFinderSkipped]
+    public let totalBytes: UInt64?
+    public let summaryText: String?
     public let notice: String?
+
+    enum CodingKeys: String, CodingKey {
+        case ok
+        case busy
+        case accepted
+        case skipped
+        case totalBytes = "total_bytes"
+        case summaryText = "summary_text"
+        case notice
+    }
 }
 
 /// Sanitized filename returned by `totaldrop_mac_sanitize_filename_json`.
@@ -171,6 +186,82 @@ public struct RustFormattedProgress: Codable, Equatable, Sendable {
         case totalBytesText = "total_bytes_text"
         case fractionText = "fraction_text"
         case menuBarLabel = "menu_bar_label"
+    }
+}
+
+/// Localized item-count and byte-size summary from `totaldrop_mac_format_selection_json`.
+public struct RustFormattedSelection: Codable, Equatable, Sendable {
+    public let ok: Bool
+    public let summary: String
+}
+
+/// One canonical TotalDrop language descriptor returned by `totaldrop_mac_supported_locales_json`.
+public struct RustLocaleDescriptor: Codable, Equatable, Identifiable, Sendable {
+    public let tag: String
+    public let autonym: String
+    public let isRtl: Bool
+    public let isDraft: Bool
+
+    public var id: String { tag }
+
+    enum CodingKeys: String, CodingKey {
+        case tag
+        case autonym
+        case isRtl = "is_rtl"
+        case isDraft = "is_draft"
+    }
+}
+
+/// Response envelope from `totaldrop_mac_supported_locales_json`.
+public struct RustSupportedLocales: Codable, Equatable, Sendable {
+    public let ok: Bool
+    public let locales: [RustLocaleDescriptor]
+}
+
+/// Result of validating network and privacy settings via `totaldrop_mac_validate_config_json`.
+public struct RustConfigValidation: Codable, Equatable, Sendable {
+    public let ok: Bool
+    public let field: String?
+    public let message: String?
+}
+
+/// Result of validating a receive destination folder via `totaldrop_mac_validate_destination_json`.
+public struct RustDestinationValidation: Codable, Equatable, Sendable {
+    public let ok: Bool
+    public let normalizedPath: String?
+    public let displayPath: String
+    public let message: String?
+
+    enum CodingKeys: String, CodingKey {
+        case ok
+        case normalizedPath = "normalized_path"
+        case displayPath = "display_path"
+        case message
+    }
+}
+
+/// Result of inspecting Send text via `totaldrop_mac_inspect_send_text_json`.
+public struct RustSendTextCheck: Codable, Equatable, Sendable {
+    public let ok: Bool
+    public let byteLen: UInt64
+    public let maxBytes: UInt64
+    public let tooLong: Bool
+    public let hasHiddenControls: Bool
+    public let shortenedPreview: Bool
+    public let tooLongMessage: String?
+    public let hiddenControlsMessage: String?
+    public let shortenedMessage: String?
+
+    enum CodingKeys: String, CodingKey {
+        case ok
+        case byteLen = "byte_len"
+        case maxBytes = "max_bytes"
+        case tooLong = "too_long"
+        case hasHiddenControls = "has_hidden_controls"
+        case shortenedPreview = "shortened_preview"
+        case tooLongMessage = "too_long_message"
+        case hiddenControlsMessage = "hidden_controls_message"
+        case shortenedMessage = "shortened_message"
     }
 }
 
@@ -486,6 +577,7 @@ private struct RawSessionEventEnvelope: Decodable {
 public protocol MacBridgeProtocol: Sendable {
     func versionInfo() -> RustVersionInfo?
     func loadUIBundle(preferredLanguages: [String], numericLocale: String?) -> RustUIBundle
+    func supportedLocales() -> [RustLocaleDescriptor]
     func handleURL(
         rawURL: String,
         activity: String,
@@ -508,6 +600,27 @@ public protocol MacBridgeProtocol: Sendable {
         preferredLanguages: [String],
         numericLocale: String?
     ) -> RustFormattedProgress?
+    func formatSelection(
+        itemCount: UInt64,
+        totalBytes: UInt64,
+        preferredLanguages: [String],
+        numericLocale: String?
+    ) -> RustFormattedSelection?
+    func validateConfig(
+        _ config: RustTransferConfig,
+        preferredLanguages: [String],
+        numericLocale: String?
+    ) -> RustConfigValidation?
+    func validateDestination(
+        _ destPath: String,
+        preferredLanguages: [String],
+        numericLocale: String?
+    ) -> RustDestinationValidation?
+    func inspectSendText(
+        _ rawText: String,
+        preferredLanguages: [String],
+        numericLocale: String?
+    ) -> RustSendTextCheck?
     func startSendFiles(
         paths: [String],
         config: RustTransferConfig,
@@ -552,6 +665,14 @@ public struct LiveRustMacBridge: MacBridgeProtocol, Sendable {
             return decoded
         }
         return RustUIBundle(locale: "en", isRtl: false, isDraft: false, strings: [:])
+    }
+
+    public func supportedLocales() -> [RustLocaleDescriptor] {
+        let raw = takeRustString(totaldrop_mac_supported_locales_json())
+        if let decoded: RustSupportedLocales = decodeJSON(raw), decoded.ok {
+            return decoded.locales
+        }
+        return [RustLocaleDescriptor(tag: "en", autonym: "English", isRtl: false, isDraft: false)]
     }
 
     public func handleURL(
@@ -637,6 +758,78 @@ public struct LiveRustMacBridge: MacBridgeProtocol, Sendable {
                 takeRustString(
                     totaldrop_mac_format_progress_json(doneBytes, totalBytes, langsPtr, numPtr)
                 )
+            }
+        }
+        return decodeJSON(raw)
+    }
+
+    public func formatSelection(
+        itemCount: UInt64,
+        totalBytes: UInt64,
+        preferredLanguages: [String],
+        numericLocale: String?
+    ) -> RustFormattedSelection? {
+        let langsJSON = encodeJSONString(preferredLanguages) ?? "[\"en\"]"
+        let raw = langsJSON.withCString { langsPtr in
+            withOptionalCString(numericLocale) { numPtr in
+                takeRustString(
+                    totaldrop_mac_format_selection_json(itemCount, totalBytes, langsPtr, numPtr)
+                )
+            }
+        }
+        return decodeJSON(raw)
+    }
+
+    public func validateConfig(
+        _ config: RustTransferConfig,
+        preferredLanguages: [String],
+        numericLocale: String?
+    ) -> RustConfigValidation? {
+        let cfgJSON = encodeJSONString(config)
+        let langsJSON = encodeJSONString(preferredLanguages) ?? "[\"en\"]"
+        let raw = withOptionalCString(cfgJSON) { cfgPtr in
+            langsJSON.withCString { langsPtr in
+                withOptionalCString(numericLocale) { numPtr in
+                    takeRustString(
+                        totaldrop_mac_validate_config_json(cfgPtr, langsPtr, numPtr)
+                    )
+                }
+            }
+        }
+        return decodeJSON(raw)
+    }
+
+    public func validateDestination(
+        _ destPath: String,
+        preferredLanguages: [String],
+        numericLocale: String?
+    ) -> RustDestinationValidation? {
+        let langsJSON = encodeJSONString(preferredLanguages) ?? "[\"en\"]"
+        let raw = destPath.withCString { pathPtr in
+            langsJSON.withCString { langsPtr in
+                withOptionalCString(numericLocale) { numPtr in
+                    takeRustString(
+                        totaldrop_mac_validate_destination_json(pathPtr, langsPtr, numPtr)
+                    )
+                }
+            }
+        }
+        return decodeJSON(raw)
+    }
+
+    public func inspectSendText(
+        _ rawText: String,
+        preferredLanguages: [String],
+        numericLocale: String?
+    ) -> RustSendTextCheck? {
+        let langsJSON = encodeJSONString(preferredLanguages) ?? "[\"en\"]"
+        let raw = rawText.withCString { textPtr in
+            langsJSON.withCString { langsPtr in
+                withOptionalCString(numericLocale) { numPtr in
+                    takeRustString(
+                        totaldrop_mac_inspect_send_text_json(textPtr, langsPtr, numPtr)
+                    )
+                }
             }
         }
         return decodeJSON(raw)

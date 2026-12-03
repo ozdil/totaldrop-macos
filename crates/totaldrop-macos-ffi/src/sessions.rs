@@ -18,6 +18,7 @@ use totaldrop_core::{
 use totaldrop_macos_bridge::{
     MacLocalizationBundle, MacOfferPreview, MacStopHandle, MacTransferConfig, build_share_payload,
     connect_macos_receive, describe_core_error, format_transfer_progress, prepare_macos_file_send,
+    validate_destination_path,
 };
 
 use crate::{FFI_ERR_INVALID_ARG, FFI_ERR_INVALID_HANDLE, FFI_ERR_INVALID_STATE, FFI_OK};
@@ -561,10 +562,12 @@ pub(crate) fn start_receive(
             }
             Some(OfferDecision::Decline) => match offer.decline().await {
                 Ok(()) => {
-                    task_entry.push_event(MacSessionEvent::Declined {
-                        is_text,
-                        headline: task_bundle.text("errorDeclined"),
-                    });
+                    let headline = if is_text {
+                        task_bundle.text("receiveTextDeclined")
+                    } else {
+                        task_bundle.text("receiveDeclined")
+                    };
+                    task_entry.push_event(MacSessionEvent::Declined { is_text, headline });
                 }
                 Err(err) => {
                     task_entry.push_event(MacSessionEvent::from_core_error(
@@ -719,7 +722,11 @@ pub(crate) fn accept_offer(handle: u64, dest_dir: Option<PathBuf>) -> i32 {
         let Some(ref dir) = dest_dir else {
             return FFI_ERR_INVALID_ARG;
         };
-        if dir.as_os_str().is_empty() {
+        let Some(dir_str) = dir.to_str() else {
+            return FFI_ERR_INVALID_ARG;
+        };
+        let bundle = MacLocalizationBundle::from_macos_preferences(&["en".to_owned()], None);
+        if !validate_destination_path(dir_str, &bundle).ok {
             return FFI_ERR_INVALID_ARG;
         }
     }
