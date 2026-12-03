@@ -2,28 +2,29 @@
 # SPDX-FileCopyrightText: 2026 The TotalDrop Contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# ADR 0009 two-stage macOS codesign and notarization script for Intel (x86_64).
+# ADR 0009 two-stage macOS inside-out codesign and notarization script for Intel (x86_64).
 
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 APP_BUNDLE="${1:-${ROOT_DIR}/dist/x86_64/TotalDrop.app}"
-DMG_PATH="${2:-}"
+ARTIFACT_PATH="${2:-}"
 
 EXT_BUNDLE="${APP_BUNDLE}/Contents/PlugIns/FinderShareExtension.appex"
 
 if [[ -z "${APPLE_DEVELOPER_ID_APPLICATION:-}" ]]; then
-  echo "==> [x86_64] Applying ad-hoc signature (ADR 0009 account-free CI mode)"
+  echo "==> [x86_64] Applying inside-out ad-hoc signature (ADR 0009 account-free CI mode)"
   if [[ -d "${EXT_BUNDLE}" ]]; then
     codesign --force --sign - "${EXT_BUNDLE}"
+    codesign --verify --strict --verbose=2 "${EXT_BUNDLE}"
   fi
-  codesign --force --deep --sign - "${APP_BUNDLE}"
+  codesign --force --sign - "${APP_BUNDLE}"
   codesign --verify --deep --strict --verbose=2 "${APP_BUNDLE}"
   exit 0
 fi
 
-echo "==> [x86_64] Signing with Developer ID Application + Hardened Runtime"
+echo "==> [x86_64] Signing inside-out with Developer ID Application + Hardened Runtime"
 
 TMP_ENT_DIR="$(mktemp -d)"
 trap 'rm -rf "${TMP_ENT_DIR}"' EXIT
@@ -104,20 +105,9 @@ if [[ "${MACOS_SANDBOX_PROFILE:-0}" == "1" ]]; then
 fi
 
 APP_ENTITLEMENTS="${ROOT_DIR}/target-arm64/entitlements-direct.plist"
+EXT_ENTITLEMENTS="${ROOT_DIR}/target-arm64/FinderShareExtension-entitlements.plist"
 
 if [[ -d "${EXT_BUNDLE}" ]]; then
-  if [[ -n "${APPLE_EXT_PROVISIONING_PROFILE:-}" ]]; then
-    EXT_ENTITLEMENTS="${TMP_ENT_DIR}/ext.entitlements.plist"
-    embed_and_verify_profile \
-      "${APPLE_EXT_PROVISIONING_PROFILE}" \
-      "${EXT_BUNDLE}" \
-      "app.totaldrop.mac.FinderShareExtension" \
-      "FinderShareExtension.appex" \
-      "${ROOT_DIR}/target-arm64/FinderShareExtension.entitlements.plist" \
-      "${EXT_ENTITLEMENTS}"
-  else
-    EXT_ENTITLEMENTS="${ROOT_DIR}/target-arm64/FinderShareExtension.entitlements.plist"
-  fi
   codesign \
     --force \
     --options runtime \
@@ -125,6 +115,7 @@ if [[ -d "${EXT_BUNDLE}" ]]; then
     --entitlements "${EXT_ENTITLEMENTS}" \
     --sign "${APPLE_DEVELOPER_ID_APPLICATION}" \
     "${EXT_BUNDLE}"
+  codesign --verify --strict --verbose=2 "${EXT_BUNDLE}"
 fi
 codesign \
   --force \
@@ -136,13 +127,21 @@ codesign \
 
 codesign --verify --deep --strict --verbose=2 "${APP_BUNDLE}"
 
-if [[ -n "${DMG_PATH}" && -n "${APPLE_ASC_KEY_ID:-}" && -n "${APPLE_ASC_ISSUER_ID:-}" && -n "${APPLE_ASC_KEY_PATH:-}" ]]; then
-  echo "==> [x86_64] Submitting ${DMG_PATH} to Apple Notary Service"
-  xcrun notarytool submit "${DMG_PATH}" \
+if [[ -n "${ARTIFACT_PATH}" && -n "${APPLE_ASC_KEY_ID:-}" && -n "${APPLE_ASC_ISSUER_ID:-}" && -n "${APPLE_ASC_KEY_PATH:-}" ]]; then
+  echo "==> [x86_64] Submitting ${ARTIFACT_PATH} to Apple Notary Service"
+  xcrun notarytool submit "${ARTIFACT_PATH}" \
     --key "${APPLE_ASC_KEY_PATH}" \
     --key-id "${APPLE_ASC_KEY_ID}" \
     --issuer "${APPLE_ASC_ISSUER_ID}" \
     --wait
-  xcrun stapler staple "${DMG_PATH}"
-  spctl --assess --type open --context context:primary-signature --verbose "${DMG_PATH}"
+  xcrun stapler staple "${ARTIFACT_PATH}"
+  xcrun stapler validate "${ARTIFACT_PATH}"
+  case "${ARTIFACT_PATH}" in
+    *.pkg)
+      spctl --assess --type install --verbose "${ARTIFACT_PATH}"
+      ;;
+    *)
+      spctl --assess --type open --context context:primary-signature --verbose "${ARTIFACT_PATH}"
+      ;;
+  esac
 fi
