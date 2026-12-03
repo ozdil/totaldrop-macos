@@ -7,7 +7,7 @@ cask "totaldrop" do
   version "0.3.0-beta.6"
   sha256 "REPLACE_WITH_CI_X86_64_DMG_SHA256"
 
-  url "https://github.com/totaldrop-app/totaldrop-macos/releases/download/macos-dmg-x86_64-v#{version}/TotalDrop-#{version}-x86_64.dmg",
+  url "https://github.com/totaldrop-app/totaldrop-macos/releases/download/macos-v#{version}/TotalDrop-#{version}-x86_64.dmg",
       verified: "github.com/totaldrop-app/totaldrop-macos/"
   name "TotalDrop"
   desc "Send files straight to another device, end-to-end encrypted (Intel Mac)"
@@ -20,6 +20,8 @@ cask "totaldrop" do
 
   zap trash: [
     "~/Library/Application Scripts/app.totaldrop.mac",
+    "~/Library/Application Support/TotalDrop",
+    "~/Library/Caches/app.totaldrop.mac",
     "~/Library/Containers/app.totaldrop.mac",
     "~/Library/Group Containers/group.app.totaldrop.mac",
     "~/Library/Preferences/app.totaldrop.mac.plist",

@@ -3,6 +3,8 @@
 #
 # Dedicated sub-platform x CPU cloud packaging & Sigstore provenance workflow
 # for `macos-pkg-arm64` (`totaldrop-macos`, ADR 0020).
+# PR-executed build jobs strictly hold `contents: read`; OIDC/attestation
+# permissions are isolated to the release-tag-only `attest` job.
 name: Package (pkg / arm64)
 
 on:
@@ -12,6 +14,7 @@ on:
   pull_request:
     paths:
       - "subplatforms/pkg/arm64/**"
+      - "target-arm64/create-pkg.sh"
       - ".github/workflows/pkg-pkg-arm64.yml"
   workflow_dispatch:
 
@@ -26,29 +29,39 @@ jobs:
   package:
     name: Build & Verify (pkg / arm64)
     runs-on: macos-15
-    timeout-minutes: 15
+    timeout-minutes: 45
     permissions:
       contents: read
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "15.0"
+      SOURCE_DATE_EPOCH: "1760000000"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Install the pinned Rust toolchain and arm64 target
+        shell: bash
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustup target add aarch64-apple-darwin
       - name: Validate isolated sub-platform recipe (macos-pkg-arm64)
         shell: bash
         run: |
           sh subplatforms/pkg/arm64/build.sh --check-recipe
           sh subplatforms/pkg/arm64/verify.sh --check-recipe
-      - name: Stage deterministic sub-platform artifact & SHA256SUMS
+      - name: Build real macOS .pkg installer & verify bundle + SHA256SUMS
         shell: bash
-        env:
-          SOURCE_DATE_EPOCH: "1760000000"
         run: |
-          stage_dir="$RUNNER_TEMP/stage-pkg-arm64"
           out_dir="$RUNNER_TEMP/dist-pkg-arm64"
-          mkdir -p "$stage_dir" "$out_dir"
-          printf 'unit=%s\nsha=%s\n' "macos-pkg-arm64" "$GITHUB_SHA" >"$stage_dir/SOURCE_COMMIT.txt"
-          sh subplatforms/pkg/arm64/build.sh --package-staged "$stage_dir" "$out_dir"
+          mkdir -p "$out_dir"
+          sh subplatforms/pkg/arm64/build.sh "$out_dir"
           sh subplatforms/pkg/arm64/verify.sh "$out_dir"
+          python3 tools/verify-macos-bundle.py \
+            --app dist/arm64/TotalDrop.app \
+            --arch arm64 \
+            --check-native \
+            --pkg "$out_dir/TotalDrop-0.3.0-beta.6-arm64.pkg" \
+            --sha256sums "$out_dir/SHA256SUMS"
       - name: Upload sub-platform artifact & SHA256SUMS
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -57,3 +70,24 @@ jobs:
             ${{ runner.temp }}/dist-pkg-arm64/TotalDrop-0.3.0-beta.6-arm64.pkg
             ${{ runner.temp }}/dist-pkg-arm64/SHA256SUMS
           if-no-files-found: error
+
+  attest:
+    name: Attest Sigstore Provenance (pkg / arm64)
+    needs: [package]
+    if: startsWith(github.ref, 'refs/tags/macos-pkg-arm64-v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - name: Download verified sub-platform artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: macos-pkg-arm64
+          path: ${{ runner.temp }}/attest-pkg-arm64
+      - name: Attest Sigstore OIDC build provenance on release tags
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/attest-pkg-arm64/TotalDrop-0.3.0-beta.6-arm64.pkg

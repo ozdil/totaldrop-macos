@@ -224,27 +224,50 @@ def parse_otool_dependencies(otool_output: str) -> list[str]:
     return deps
 
 
-def verify_dmg(dmg_path: Path, sums_path: Path | None) -> None:
+def verify_sha256_entry(file_path: Path, sums_path: Path | None) -> None:
+    if sums_path is None:
+        return
+    actual_sha = hashlib.sha256(file_path.read_bytes()).hexdigest()
+    lines = sums_path.read_text(encoding="utf-8").splitlines()
+    matched = False
+    for line in lines:
+        parts = line.strip().split()
+        if len(parts) >= 2 and Path(parts[-1].lstrip("*")).name == file_path.name:
+            if parts[0].lower() != actual_sha:
+                raise ValueError(f"SHA256SUMS mismatch for {file_path.name}")
+            matched = True
+    if not matched:
+        raise ValueError(f"SHA256SUMS missing entry for {file_path.name}")
+
+
+def verify_dmg(dmg_path: Path, sums_path: Path | None, check_native: bool = False) -> None:
     if not dmg_path.is_file() or dmg_path.stat().st_size == 0:
         raise ValueError(f"missing or empty DMG: {dmg_path}")
-    actual_sha = hashlib.sha256(dmg_path.read_bytes()).hexdigest()
-    if sums_path is not None:
-        lines = sums_path.read_text(encoding="utf-8").splitlines()
-        matched = False
-        for line in lines:
-            parts = line.strip().split()
-            if len(parts) >= 2 and parts[-1] == dmg_path.name:
-                if parts[0].lower() != actual_sha:
-                    raise ValueError(f"SHA256SUMS mismatch for {dmg_path.name}")
-                matched = True
-        if not matched:
-            raise ValueError(f"SHA256SUMS missing entry for {dmg_path.name}")
+    verify_sha256_entry(dmg_path, sums_path)
+    if check_native and shutil.which("hdiutil"):
+        subprocess.run(["hdiutil", "verify", str(dmg_path)], check=True, stdout=subprocess.DEVNULL)
+
+
+def verify_pkg(pkg_path: Path, sums_path: Path | None, check_native: bool = False) -> None:
+    if not pkg_path.is_file() or pkg_path.stat().st_size < 4:
+        raise ValueError(f"missing or empty PKG: {pkg_path}")
+    header = pkg_path.read_bytes()[:4]
+    if header != b"xar!":
+        raise ValueError(f"{pkg_path}: invalid macOS flat .pkg magic {header!r} (expected b'xar!')")
+    verify_sha256_entry(pkg_path, sums_path)
+    if check_native and shutil.which("xar"):
+        toc = subprocess.check_output(["xar", "-tf", str(pkg_path)], text=True).splitlines()
+        if "Distribution" not in toc:
+            raise ValueError(f"{pkg_path}: XAR archive missing Distribution manifest (entries={toc!r})")
+        if not any(entry.endswith(".pkg") or ".pkg/" in entry for entry in toc):
+            raise ValueError(f"{pkg_path}: XAR archive missing component package payload")
 
 
 def run_self_test() -> None:
     repo = Path(__file__).resolve().parent.parent
     with tempfile.TemporaryDirectory() as tmp:
-        app = Path(tmp) / "TotalDrop.app"
+        tmp_path = Path(tmp)
+        app = tmp_path / "TotalDrop.app"
         (app / "Contents" / "MacOS").mkdir(parents=True)
         (app / "Contents" / "Resources").mkdir(parents=True)
         (app / "Contents" / "PlugIns" / "FinderShareExtension.appex" / "Contents" / "MacOS").mkdir(
@@ -289,6 +312,25 @@ def run_self_test() -> None:
         )
         verify_bundle(app, "0.3.0-beta.6", "6", check_native=False)
 
+        # Positive & negative tests for flat XAR .pkg header and SHA256SUMS.
+        valid_pkg = tmp_path / "TotalDrop-0.3.0-beta.6-arm64.pkg"
+        valid_pkg.write_bytes(b"xar!\x00\x1c\x00\x01" + b"\x00" * 32)
+        sums = tmp_path / "SHA256SUMS"
+        sums.write_text(
+            f"{hashlib.sha256(valid_pkg.read_bytes()).hexdigest()}  {valid_pkg.name}\n",
+            encoding="utf-8",
+        )
+        verify_pkg(valid_pkg, sums, check_native=False)
+
+        fake_gzip_pkg = tmp_path / "fake.pkg"
+        fake_gzip_pkg.write_bytes(b"\x1f\x8b\x08\x00" + b"\x00" * 16)
+        try:
+            verify_pkg(fake_gzip_pkg, None, check_native=False)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("expected gzip archive masquerading as .pkg to fail")
+
         # Negative test: non-numeric CFBundleVersion must be rejected.
         bad_plist = app / "Contents" / "Info.plist"
         bad_plist.write_text(
@@ -325,8 +367,9 @@ def main() -> int:
     parser.add_argument("--version", default="0.3.0-beta.6")
     parser.add_argument("--build-number", default="6")
     parser.add_argument("--arch", choices=("arm64", "x86_64", "universal"), default=None)
-    parser.add_argument("--check-native", action="store_true", help="Run macOS lipo, otool, and codesign checks")
+    parser.add_argument("--check-native", action="store_true", help="Run macOS lipo, otool, hdiutil, xar, and codesign checks")
     parser.add_argument("--dmg", type=Path, default=None, help="Optional .dmg path to verify")
+    parser.add_argument("--pkg", type=Path, default=None, help="Optional .pkg path to verify")
     parser.add_argument("--sha256sums", type=Path, default=None, help="Optional SHA256SUMS file")
     args = parser.parse_args()
 
@@ -335,19 +378,24 @@ def main() -> int:
         print("verify-macos-bundle self-test OK")
         return 0
 
-    if not args.app:
-        parser.error("--app is required unless --self-test is set")
+    if not args.app and not args.dmg and not args.pkg:
+        parser.error("at least one of --app, --dmg, --pkg, or --self-test is required")
 
-    verify_bundle(
-        args.app,
-        expected_version=args.version,
-        expected_build=args.build_number,
-        expected_arch=args.arch,
-        check_native=args.check_native,
-    )
+    if args.app is not None:
+        verify_bundle(
+            args.app,
+            expected_version=args.version,
+            expected_build=args.build_number,
+            expected_arch=args.arch,
+            check_native=args.check_native,
+        )
     if args.dmg is not None:
-        verify_dmg(args.dmg, args.sha256sums)
-    print(f"macOS bundle verified OK: {args.app} (v{args.version} build {args.build_number})")
+        verify_dmg(args.dmg, args.sha256sums, check_native=args.check_native)
+    if args.pkg is not None:
+        verify_pkg(args.pkg, args.sha256sums, check_native=args.check_native)
+
+    target = args.app or args.pkg or args.dmg
+    print(f"macOS artifact verified OK: {target} (v{args.version} build {args.build_number})")
     return 0
 
 

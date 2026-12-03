@@ -3,6 +3,8 @@
 #
 # Dedicated sub-platform x CPU cloud packaging & Sigstore provenance workflow
 # for `macos-homebrew-arm64` (`totaldrop-macos`, ADR 0020).
+# Derives Cask `sha256` strictly from finalized DMG `SHA256SUMS` (never a
+# throwaway unsigned `.dmg`), and isolates OIDC attestation to release tags.
 name: Package (homebrew / arm64)
 
 on:
@@ -12,8 +14,16 @@ on:
   pull_request:
     paths:
       - "subplatforms/homebrew/arm64/**"
+      - "target-arm64/Casks/totaldrop.rb"
+      - "tools/render-homebrew-cask.py"
       - ".github/workflows/pkg-homebrew-arm64.yml"
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Published macos-v* release tag whose finalized SHA256SUMS should be used"
+        required: false
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -29,6 +39,9 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "15.0"
+      SOURCE_DATE_EPOCH: "1760000000"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -38,17 +51,43 @@ jobs:
         run: |
           sh subplatforms/homebrew/arm64/build.sh --check-recipe
           sh subplatforms/homebrew/arm64/verify.sh --check-recipe
-      - name: Stage deterministic sub-platform artifact & SHA256SUMS
+          python3 tools/render-homebrew-cask.py --check
+          python3 tools/render-homebrew-cask.py --self-test
+      - name: Render deterministic Homebrew Cask bundle from finalized SHA256SUMS
         shell: bash
         env:
-          SOURCE_DATE_EPOCH: "1760000000"
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG_INPUT: ${{ inputs.release_tag || '' }}
         run: |
-          stage_dir="$RUNNER_TEMP/stage-homebrew-arm64"
+          set -euo pipefail
           out_dir="$RUNNER_TEMP/dist-homebrew-arm64"
-          mkdir -p "$stage_dir" "$out_dir"
-          printf 'unit=%s\nsha=%s\n' "macos-homebrew-arm64" "$GITHUB_SHA" >"$stage_dir/SOURCE_COMMIT.txt"
-          sh subplatforms/homebrew/arm64/build.sh --package-staged "$stage_dir" "$out_dir"
+          sums_dir="$RUNNER_TEMP/sums-homebrew-arm64"
+          mkdir -p "$out_dir" "$sums_dir"
+
+          # Verify fail-closed rejection when no finalized SHA256SUMS is provided.
+          if sh subplatforms/homebrew/arm64/build.sh "$RUNNER_TEMP/should-fail-arm64" >/dev/null 2>&1; then
+            echo "::error::build.sh must fail closed when --sha256sums is omitted."
+            exit 1
+          fi
+
+          if [[ "$GITHUB_REF" == refs/tags/macos-homebrew-arm64-v* ]]; then
+            release_tag="macos-v${GITHUB_REF#refs/tags/macos-homebrew-arm64-v}"
+            gh release download "$release_tag" --repo "$GITHUB_REPOSITORY" --pattern "SHA256SUMS" --dir "$sums_dir"
+          elif [[ -n "$RELEASE_TAG_INPUT" ]]; then
+            gh release download "$RELEASE_TAG_INPUT" --repo "$GITHUB_REPOSITORY" --pattern "SHA256SUMS" --dir "$sums_dir"
+          else
+            # PR / dry-run verification fixture (never attested on PRs).
+            printf '%s  %s\n' "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" "TotalDrop-0.3.0-beta.6-arm64.dmg" > "$sums_dir/SHA256SUMS"
+          fi
+
+          sh subplatforms/homebrew/arm64/build.sh --sha256sums "$sums_dir/SHA256SUMS" "$out_dir"
           sh subplatforms/homebrew/arm64/verify.sh "$out_dir"
+
+          # Confirm byte-for-byte reproducibility (ADR 0020).
+          repro_dir="$RUNNER_TEMP/repro-homebrew-arm64"
+          mkdir -p "$repro_dir"
+          sh subplatforms/homebrew/arm64/build.sh --sha256sums "$sums_dir/SHA256SUMS" "$repro_dir"
+          diff -u "$out_dir/SHA256SUMS" "$repro_dir/SHA256SUMS"
       - name: Upload sub-platform artifact & SHA256SUMS
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -57,3 +96,24 @@ jobs:
             ${{ runner.temp }}/dist-homebrew-arm64/TotalDrop-0.3.0-beta.6-homebrew-arm64.tar.gz
             ${{ runner.temp }}/dist-homebrew-arm64/SHA256SUMS
           if-no-files-found: error
+
+  attest:
+    name: Attest Sigstore Provenance (homebrew / arm64)
+    needs: [package]
+    if: startsWith(github.ref, 'refs/tags/macos-homebrew-arm64-v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - name: Download verified sub-platform artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: macos-homebrew-arm64
+          path: ${{ runner.temp }}/attest-homebrew-arm64
+      - name: Attest Sigstore OIDC build provenance on release tags
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/attest-homebrew-arm64/TotalDrop-0.3.0-beta.6-homebrew-arm64.tar.gz

@@ -8,9 +8,38 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
+
+notarize_and_staple() {
+  local artifact_path="$1"
+  if [[ -z "${artifact_path}" || -z "${APPLE_ASC_KEY_ID:-}" || -z "${APPLE_ASC_ISSUER_ID:-}" || -z "${APPLE_ASC_KEY_PATH:-}" ]]; then
+    return 0
+  fi
+  echo "==> [x86_64] Submitting ${artifact_path} to Apple Notary Service"
+  xcrun notarytool submit "${artifact_path}" \
+    --key "${APPLE_ASC_KEY_PATH}" \
+    --key-id "${APPLE_ASC_KEY_ID}" \
+    --issuer "${APPLE_ASC_ISSUER_ID}" \
+    --wait
+  xcrun stapler staple "${artifact_path}"
+  xcrun stapler validate "${artifact_path}"
+  case "${artifact_path}" in
+    *.pkg)
+      spctl --assess --type install --verbose "${artifact_path}"
+      ;;
+    *)
+      spctl --assess --type open --context context:primary-signature --verbose "${artifact_path}"
+      ;;
+  esac
+}
+
+if [[ "${1:-}" == "--notarize-only" ]]; then
+  ARTIFACT_ONLY="${2:?usage: codesign-and-notarize.sh --notarize-only <dmg-or-pkg>}"
+  notarize_and_staple "${ARTIFACT_ONLY}"
+  exit 0
+fi
+
 APP_BUNDLE="${1:-${ROOT_DIR}/dist/x86_64/TotalDrop.app}"
 ARTIFACT_PATH="${2:-}"
-
 EXT_BUNDLE="${APP_BUNDLE}/Contents/PlugIns/FinderShareExtension.appex"
 
 if [[ "${MACOS_SANDBOX_PROFILE:-0}" == "1" ]]; then
@@ -52,22 +81,4 @@ codesign \
   "${APP_BUNDLE}"
 
 codesign --verify --deep --strict --verbose=2 "${APP_BUNDLE}"
-
-if [[ -n "${ARTIFACT_PATH}" && -n "${APPLE_ASC_KEY_ID:-}" && -n "${APPLE_ASC_ISSUER_ID:-}" && -n "${APPLE_ASC_KEY_PATH:-}" ]]; then
-  echo "==> [x86_64] Submitting ${ARTIFACT_PATH} to Apple Notary Service"
-  xcrun notarytool submit "${ARTIFACT_PATH}" \
-    --key "${APPLE_ASC_KEY_PATH}" \
-    --key-id "${APPLE_ASC_KEY_ID}" \
-    --issuer "${APPLE_ASC_ISSUER_ID}" \
-    --wait
-  xcrun stapler staple "${ARTIFACT_PATH}"
-  xcrun stapler validate "${ARTIFACT_PATH}"
-  case "${ARTIFACT_PATH}" in
-    *.pkg)
-      spctl --assess --type install --verbose "${ARTIFACT_PATH}"
-      ;;
-    *)
-      spctl --assess --type open --context context:primary-signature --verbose "${ARTIFACT_PATH}"
-      ;;
-  esac
-fi
+notarize_and_staple "${ARTIFACT_PATH}"

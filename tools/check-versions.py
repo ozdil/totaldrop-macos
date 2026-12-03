@@ -177,12 +177,15 @@ def main() -> int:
             "com.apple.security.app-sandbox=true (required by PlugInKit for com.apple.share-services)"
         )
 
-    # 4. Target build, DMG, and Homebrew Cask scripts
+    # 4. Target build, DMG, PKG, universal packaging, and Homebrew Cask scripts
     for script_rel in (
         "target-arm64/build.sh",
         "target-arm64/create-dmg.sh",
+        "target-arm64/create-pkg.sh",
+        "target-arm64/create-universal-packages.sh",
         "target-x86_64/build.sh",
         "target-x86_64/create-dmg.sh",
+        "target-x86_64/create-pkg.sh",
     ):
         check_contains(
             script_rel,
@@ -220,17 +223,21 @@ def main() -> int:
         if "macos-latest" in wf_text:
             fail(f"{wf_rel}: unpinned macos-latest violates ADR 0009")
 
-    # 6. Main CI workflow pinned to macos-15 (ADR 0009)
-    ci_text = (REPO_ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
-    if "macos-latest" in ci_text:
-        fail(".github/workflows/ci.yml: unpinned macos-latest violates ADR 0009")
-    if EXPECTED_MACOS_RUNNER not in ci_text:
-        fail(f".github/workflows/ci.yml: missing pinned {EXPECTED_MACOS_RUNNER} runner")
+    # 6. Main CI and unified release workflows pinned to macos-15 (ADR 0009)
+    for wf_rel in (".github/workflows/ci.yml", ".github/workflows/macos-release.yml"):
+        wf_path = REPO_ROOT / wf_rel
+        if not wf_path.is_file():
+            fail(f"missing {wf_rel}")
+        wf_text = wf_path.read_text(encoding="utf-8")
+        if "macos-latest" in wf_text:
+            fail(f"{wf_rel}: unpinned macos-latest violates ADR 0009")
+        if EXPECTED_MACOS_RUNNER not in wf_text:
+            fail(f"{wf_rel}: missing pinned {EXPECTED_MACOS_RUNNER} runner")
 
     print(
         f"macos versions & parity OK: app={EXPECTED_APP_VERSION} "
         f"(CFBundleVersion={EXPECTED_BUILD_NUMBER}), core={EXPECTED_CORE_VERSION}, "
-        f"runner={EXPECTED_MACOS_RUNNER}, header parity=exact, 6 subplatform units aligned."
+        f"runner={EXPECTED_MACOS_RUNNER}, header parity=exact, 6 subplatform units + release workflow aligned."
     )
     return 0
 
