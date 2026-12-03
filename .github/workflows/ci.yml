@@ -1,8 +1,8 @@
 # SPDX-FileCopyrightText: 2026 The TotalDrop Contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-# Hardened CI workflow for totaldrop-macos (ADR 0009, ADR 0019, ADR 0020):
-# pinned macos-15 + Linux multi-arch Rust FFI/bridge checks, deterministic Kose
+# Hardened CI workflow for totaldrop-macos (ADR 0009, ADR 0019, ADR 0020, ADR 0030):
+# pinned macos-15 + Linux multi-arch Rust FFI/bridge checks, deterministic Beam Drop
 # AppIcon.icns & version/header parity, dual-architecture macOS staticlib +
 # live Swift 6 FFI build/test, real TotalDrop.app + Universal binary + ad-hoc
 # codesign + UDZO .dmg verification, cargo-deny, REUSE 3.3, and gitleaks.
@@ -59,14 +59,12 @@ jobs:
           persist-credentials: false
       - name: Verify macOS version, C header & ADR 0009 runner parity
         run: python3 tools/check-versions.py
-      - name: Verify deterministic Kose AppIcon.icns
+      - name: Verify deterministic Beam Drop AppIcon.icns
         run: python3 tools/render-macos-assets.py --check
       - name: Self-test TotalDrop.app bundle verifier
         run: python3 tools/verify-macos-bundle.py --self-test
-      - name: Verify 35-locale Localizable.xcstrings parity
-        run: >-
-          python3 -c 'import json; xc=json.load(open("ui-swiftui-macos/Resources/Localizable.xcstrings"));
-          assert len(xc["strings"]["verificationTitle"]["localizations"]) == 35'
+      - name: Verify 35-locale Localizable.xcstrings parity & ARB security gates
+        run: python3 tools/check-xcstrings-parity.py --check
       - name: Validate packaging shell script syntax & 6 subplatform units
         run: |
           for script in target-*/*.sh; do

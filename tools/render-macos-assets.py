@@ -2,11 +2,12 @@
 # SPDX-FileCopyrightText: 2026 The TotalDrop Contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Deterministic pure-stdlib generator and verifier for TotalDrop macOS Kose assets.
+"""Deterministic pure-stdlib generator and verifier for TotalDrop macOS Beam Drop assets.
 
-Renders the canonical Kose brand geometry (`M55 15H97V57A42 42 0 1 1 55 15Z`)
+Renders the canonical ADR 0030 Monochrome Ink Beam Drop mark geometry
+(`M56.00 13.00L77.39 34.39L28.12 83.66A35.00 35.00 0 0 1 31.25 37.75ZM83.88 41.34A35.00 35.00 0 0 1 34.84 90.38Z`)
 inside a macOS Human Interface Guidelines superellipse (squircle) icon plate
-using exact analytical 4x supersampling into a multi-resolution PNG-in-ICNS
+using exact analytical supersampling into a multi-resolution PNG-in-ICNS
 bundle (`ui-swiftui-macos/Resources/AppIcon.icns`):
   - icp4 (16x16 PNG)
   - icp5 (32x32 PNG)
@@ -35,24 +36,25 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 ICNS_PATH = REPO_ROOT / "ui-swiftui-macos" / "Resources" / "AppIcon.icns"
 
-# Canonical Kose SVG mark geometry (112x112 viewBox) and brand palette (ADR 0012).
+# Canonical Monochrome Ink Beam Drop SVG mark geometry (112x112 viewBox, ADR 0030):
+# Circular belly centered at (56, 62.5) radius 35, 90-degree tangents rising to apex
+# (56, 13.0), bisected by a 45-degree negative-space beam (x + y = 118.5, width 9.5).
 VIEWBOX = 112.0
-CIRCLE_CX = 55.0
-CIRCLE_CY = 57.0
-CIRCLE_R = 42.0
-CORNER_X_MIN = 55.0
-CORNER_X_MAX = 97.0
-CORNER_Y_MIN = 15.0
-CORNER_Y_MAX = 57.0
+BELLY_CX = 56.0
+BELLY_CY = 62.5
+BELLY_R = 35.0
+APEX_Y = 13.0
+TANGENT_Y = BELLY_CY - BELLY_R / math.sqrt(2.0)  # 37.75126...
+BEAM_CENTER_SUM = BELLY_CX + BELLY_CY  # 118.5
+BEAM_HALF_SUM = (9.5 * 0.5) * math.sqrt(2.0)  # 6.7175144...
 
-# Brand colors (sRGB)
-VIOLET_TOP = (0x7B, 0x58, 0xEC)
-VIOLET_BOT = (0x5D, 0x3B, 0xCE)
-PAPER_RGB = (0xF4, 0xF2, 0xFB)
+# Brand colors (sRGB, ADR 0030 Monochrome Ink: flat Chalk White on Obsidian Ink).
+OBSIDIAN_INK_RGB = (0x14, 0x16, 0x1D)
+CHALK_WHITE_RGB = (0xF2, 0xF4, 0xF8)
 
-# macOS HIG icon canvas proportions (824/1024 plate inside 1024x1024 canvas).
+# macOS HIG icon canvas proportions (824/1024 plate inside 1024x1024 canvas; 0.68 mark scale).
 PLATE_FRACTION = 0.805
-MARK_SCALE_IN_PLATE = 0.66
+MARK_SCALE_IN_PLATE = 0.68
 SUPERSAMPLE = 4
 
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
@@ -89,7 +91,7 @@ def encode_rgba_png(width: int, height: int, rgba_rows: list[bytes]) -> bytes:
 
 
 def render_icon_rgba_rows(size: int) -> list[bytes]:
-    """Analytically render one square macOS Kose icon with 4x supersampling."""
+    """Analytically render one square macOS Beam Drop icon with supersampling."""
     ss = SUPERSAMPLE if size <= 256 else 2
     inv_ss = 1.0 / ss
     inv_samples = 1.0 / (ss * ss)
@@ -97,21 +99,18 @@ def render_icon_rgba_rows(size: int) -> list[bytes]:
     plate_half = half * PLATE_FRACTION
     inv_plate_half = 1.0 / plate_half
 
-    # Map canvas coords to Kose 112x112 viewBox centered inside plate.
+    # Map canvas coords to Beam Drop 112x112 viewBox centered inside plate.
     mark_span = (size * PLATE_FRACTION) * MARK_SCALE_IN_PLATE
     scale_to_vb = VIEWBOX / mark_span
     vb_half = VIEWBOX * 0.5
-    r_sq = CIRCLE_R * CIRCLE_R
+    r_sq = BELLY_R * BELLY_R
 
-    # Precompute vertical gradient per row for speed.
+    bg_r, bg_g, bg_b = OBSIDIAN_INK_RGB
+    fg_r, fg_g, fg_b = CHALK_WHITE_RGB
+
     rows: list[bytes] = []
     for y in range(size):
         row = bytearray(size * 4)
-        ty = max(0.0, min(1.0, (y + 0.5 - (half - plate_half)) / (2.0 * plate_half)))
-        bg_r = VIOLET_TOP[0] + (VIOLET_BOT[0] - VIOLET_TOP[0]) * ty
-        bg_g = VIOLET_TOP[1] + (VIOLET_BOT[1] - VIOLET_TOP[1]) * ty
-        bg_b = VIOLET_TOP[2] + (VIOLET_BOT[2] - VIOLET_TOP[2]) * ty
-
         for x in range(size):
             plate_hits = 0
             mark_hits = 0
@@ -122,9 +121,10 @@ def render_icon_rgba_rows(size: int) -> list[bytes]:
                     continue
                 ny5 = ny ** 4.5
                 vy = (py - half) * scale_to_vb + vb_half
-                dy = vy - CIRCLE_CY
+                dy = vy - BELLY_CY
                 dy_sq = dy * dy
-                in_corner_y = CORNER_Y_MIN <= vy <= CORNER_Y_MAX
+                in_apex_band = APEX_Y <= vy <= TANGENT_Y
+                apex_half_width = vy - APEX_Y
 
                 for sx in range(ss):
                     px = x + (sx + 0.5) * inv_ss
@@ -135,10 +135,13 @@ def render_icon_rgba_rows(size: int) -> list[bytes]:
                     if (nx ** 4.5) + ny5 <= 1.0:
                         plate_hits += 1
                         vx = (px - half) * scale_to_vb + vb_half
-                        if in_corner_y and CORNER_X_MIN <= vx <= CORNER_X_MAX:
+                        # Exclude the 45-degree negative-space transfer beam.
+                        if abs((vx + vy) - BEAM_CENTER_SUM) < BEAM_HALF_SUM:
+                            continue
+                        if in_apex_band and abs(vx - BELLY_CX) <= apex_half_width:
                             mark_hits += 1
                         else:
-                            dx = vx - CIRCLE_CX
+                            dx = vx - BELLY_CX
                             if dx * dx + dy_sq <= r_sq:
                                 mark_hits += 1
 
@@ -147,9 +150,9 @@ def render_icon_rgba_rows(size: int) -> list[bytes]:
 
             alpha = plate_hits * inv_samples
             mark_cov = mark_hits / plate_hits
-            r = bg_r * (1.0 - mark_cov) + PAPER_RGB[0] * mark_cov
-            g = bg_g * (1.0 - mark_cov) + PAPER_RGB[1] * mark_cov
-            b = bg_b * (1.0 - mark_cov) + PAPER_RGB[2] * mark_cov
+            r = bg_r * (1.0 - mark_cov) + fg_r * mark_cov
+            g = bg_g * (1.0 - mark_cov) + fg_g * mark_cov
+            b = bg_b * (1.0 - mark_cov) + fg_b * mark_cov
 
             off = x * 4
             row[off] = min(255, max(0, int(round(r))))
@@ -240,7 +243,7 @@ def main() -> int:
         )
         return 1
     print(
-        f"macos Kose assets OK: {ICNS_PATH.relative_to(REPO_ROOT)} "
+        f"macos Beam Drop assets OK: {ICNS_PATH.relative_to(REPO_ROOT)} "
         f"({len(actual)} bytes, {len(slots)} verified PNG slots)"
     )
     return 0
