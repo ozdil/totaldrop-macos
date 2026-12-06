@@ -115,6 +115,8 @@ def verify_bundle(
         raise ValueError(f"CFBundleIconFile must be 'AppIcon', got {plist.get('CFBundleIconFile')!r}")
     if plist.get("LSMinimumSystemVersion") != "15.0":
         raise ValueError(f"LSMinimumSystemVersion must be '15.0', got {plist.get('LSMinimumSystemVersion')!r}")
+    if plist.get("LSFileQuarantineEnabled") is not True:
+        raise ValueError("Info.plist must set LSFileQuarantineEnabled=true for macOS Gatekeeper quarantine")
 
     url_types = plist.get("CFBundleURLTypes") or []
     schemes = [s for ut in url_types for s in ut.get("CFBundleURLSchemes", [])]

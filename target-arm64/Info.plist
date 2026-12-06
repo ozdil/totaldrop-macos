@@ -22,6 +22,8 @@
   <string>@BUILD_NUMBER@</string>
   <key>LSApplicationCategoryType</key>
   <string>public.app-category.utilities</string>
+  <key>LSFileQuarantineEnabled</key>
+  <true/>
   <key>LSMinimumSystemVersion</key>
   <string>15.0</string>
   <key>NSHighResolutionCapable</key>

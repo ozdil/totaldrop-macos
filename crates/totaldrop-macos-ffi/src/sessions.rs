@@ -8,6 +8,7 @@ use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
@@ -21,6 +22,10 @@ use crate::{FFI_ERR_INVALID_ARG, FFI_ERR_INVALID_HANDLE, FFI_ERR_INVALID_STATE, 
 
 /// Maximum queued events per session before oldest progress ticks are coalesced.
 const MAX_QUEUED_EVENTS: usize = 256;
+
+/// Bounded grace period matching `totaldrop-core`'s `STOP_NOTICE` so an aborted
+/// session can flush its encrypted `Control::Cancel` notice before hard abort.
+const STOP_NOTICE_GRACE: Duration = Duration::from_secs(2);
 
 /// Static 2-thread Tokio runtime driving all async network, QUIC, crypto, and
 /// disk I/O off the SwiftUI `@MainActor` thread (ADR 0009).
@@ -536,6 +541,16 @@ pub(crate) fn start_receive(
                         .await
                     {
                         Ok(report) => {
+                            if let Err(q_err) =
+                                crate::quarantine::apply_quarantine_to_placed(&report.placed)
+                            {
+                                task_entry.push_event(MacSessionEvent::from_core_error(
+                                    &CoreError::Io(q_err),
+                                    false,
+                                    &task_bundle,
+                                ));
+                                return;
+                            }
                             let placed: Vec<String> = report
                                 .placed
                                 .iter()
@@ -639,9 +654,17 @@ pub(crate) fn destroy_session(handle: u64) -> i32 {
     entry.stop.cancel();
     entry.clear_pending_decision();
     if let Ok(mut slot) = entry.task.lock()
-        && let Some(join) = slot.take()
+        && let Some(mut join) = slot.take()
+        && !join.is_finished()
     {
-        join.abort();
+        RUNTIME.spawn(async move {
+            if tokio::time::timeout(STOP_NOTICE_GRACE, &mut join)
+                .await
+                .is_err()
+            {
+                join.abort();
+            }
+        });
     }
     FFI_OK
 }
