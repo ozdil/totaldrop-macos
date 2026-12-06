@@ -131,20 +131,24 @@ public final class MacAppModel {
     private let bridge: any MacBridgeProtocol
     private let preferredLanguages: [String]
     private let numericLocale: String?
+    private let stopNoticeGraceDuration: Duration
     private let sleepAssertion = MacSleepAssertion()
     private var activeSessionHandle: UInt64?
     private var pollingTask: Task<Void, Never>?
+    private var pendingTeardownTasks: [Task<Void, Never>] = []
     private var activeVerificationWords: [String] = []
     private var activeOfferIsText: Bool = false
 
     public init(
         bridge: any MacBridgeProtocol = LiveRustMacBridge(),
         preferredLanguages: [String] = Locale.preferredLanguages,
-        numericLocale: String? = Locale.current.identifier
+        numericLocale: String? = Locale.current.identifier,
+        stopNoticeGraceDuration: Duration = .seconds(2)
     ) {
         self.bridge = bridge
         self.preferredLanguages = preferredLanguages.isEmpty ? ["en"] : preferredLanguages
         self.numericLocale = numericLocale
+        self.stopNoticeGraceDuration = stopNoticeGraceDuration
         let bundle = bridge.loadUIBundle(
             preferredLanguages: self.preferredLanguages,
             numericLocale: numericLocale
@@ -354,18 +358,51 @@ public final class MacAppModel {
         }
     }
 
-    /// Stops any active Rust transfer session and releases system sleep prevention.
+    /// Stops any active Rust transfer session, allowing a bounded stop-notice window
+    /// for `tell_stopped()` to flush to the peer before destroying the session handle.
     public func stopActiveTransfer() {
         pollingTask?.cancel()
         pollingTask = nil
-        if let handle = activeSessionHandle {
-            _ = bridge.stopSession(handle: handle)
-            _ = bridge.destroySession(handle: handle)
-            activeSessionHandle = nil
-        }
+        let handle = activeSessionHandle
+        activeSessionHandle = nil
         activeVerificationWords = []
         sleepAssertion.release()
         phase = .idle
+
+        if let handle {
+            _ = bridge.stopSession(handle: handle)
+            let bridgeRef = bridge
+            let grace = stopNoticeGraceDuration
+            let teardown = Task { @MainActor in
+                let deadline = ContinuousClock.now + grace
+                while ContinuousClock.now < deadline {
+                    let events = bridgeRef.pollEvents(handle: handle)
+                    let finished = events.contains { event in
+                        switch event {
+                        case .done, .declined, .failed:
+                            return true
+                        default:
+                            return false
+                        }
+                    }
+                    if finished {
+                        break
+                    }
+                    try? await Task.sleep(for: .milliseconds(25))
+                }
+                _ = bridgeRef.destroySession(handle: handle)
+            }
+            pendingTeardownTasks.append(teardown)
+        }
+    }
+
+    /// Awaits all in-flight bounded stop-notice teardown tasks (used on graceful quit and tests).
+    public func awaitPendingTeardowns() async {
+        let tasks = pendingTeardownTasks
+        pendingTeardownTasks.removeAll()
+        for task in tasks {
+            await task.value
+        }
     }
 
     /// Resets a completed or failed session back to idle.

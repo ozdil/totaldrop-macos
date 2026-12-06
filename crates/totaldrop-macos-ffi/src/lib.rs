@@ -19,7 +19,11 @@
 //! - Interior NUL bytes are stripped before constructing [`CString`] buffers so
 //!   serialization never fails or truncates mid-payload.
 
+mod quarantine;
 mod sessions;
+
+#[cfg(target_os = "macos")]
+pub use quarantine::read_quarantine_xattr;
 
 use std::ffi::{CStr, CString, c_char};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -1393,8 +1397,20 @@ mod tests {
         assert_eq!(send_final["event"], "done", "send failed: {send_done:#?}");
         assert_eq!(send_final["files_ok"], 1);
 
-        let arrived = std::fs::read(dst_dir.join("mac-e2e-sample.bin")).unwrap();
+        let received_file = dst_dir.join("mac-e2e-sample.bin");
+        let arrived = std::fs::read(&received_file).unwrap();
         assert_eq!(arrived, payload);
+        #[cfg(target_os = "macos")]
+        {
+            let q = crate::read_quarantine_xattr(&received_file)
+                .unwrap()
+                .expect("received macOS file must carry com.apple.quarantine xattr");
+            assert!(q.starts_with("0081;"), "unexpected quarantine flags: {q}");
+            assert!(
+                q.contains(";TotalDrop;"),
+                "unexpected quarantine agent: {q}"
+            );
+        }
         assert_eq!(totaldrop_mac_session_destroy(send_handle), FFI_OK);
         assert_eq!(totaldrop_mac_session_destroy(recv_handle), FFI_OK);
 
