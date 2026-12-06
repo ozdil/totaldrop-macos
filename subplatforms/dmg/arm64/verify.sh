@@ -22,8 +22,48 @@ if [ "${1:-}" = "--check-recipe" ]; then
 fi
 
 ART_DIR="${1:?usage: verify.sh [--check-recipe | <artifact-dir>]}"
-[ -f "$ART_DIR/TotalDrop-0.3.0-beta.6-arm64.dmg" ] || { echo "missing artifact $ART_DIR/TotalDrop-0.3.0-beta.6-arm64.dmg" >&2; exit 1; }
-[ -s "$ART_DIR/TotalDrop-0.3.0-beta.6-arm64.dmg" ] || { echo "empty artifact $ART_DIR/TotalDrop-0.3.0-beta.6-arm64.dmg" >&2; exit 1; }
+ARTIFACT="$ART_DIR/TotalDrop-0.3.0-beta.6-arm64.dmg"
+[ -f "$ARTIFACT" ] || { echo "missing artifact $ARTIFACT" >&2; exit 1; }
+[ -s "$ARTIFACT" ] || { echo "empty artifact $ARTIFACT" >&2; exit 1; }
 [ -f "$ART_DIR/SHA256SUMS" ] || { echo "missing $ART_DIR/SHA256SUMS" >&2; exit 1; }
-(cd "$ART_DIR" && sha256sum -c SHA256SUMS)
-echo "artifact verified: $ART_DIR/TotalDrop-0.3.0-beta.6-arm64.dmg"
+if command -v shasum >/dev/null 2>&1; then
+  (cd "$ART_DIR" && shasum -a 256 -c SHA256SUMS)
+elif command -v sha256sum >/dev/null 2>&1; then
+  (cd "$ART_DIR" && sha256sum -c SHA256SUMS)
+fi
+python3 - "$ARTIFACT" "$ART_DIR/SHA256SUMS" <<'PY'
+import hashlib
+import sys
+import tarfile
+from pathlib import Path
+
+artifact = Path(sys.argv[1])
+checksums = Path(sys.argv[2])
+
+expected = None
+for line in checksums.read_text(encoding="utf-8").splitlines():
+    parts = line.strip().split()
+    if len(parts) >= 2 and parts[-1].lstrip("*") == artifact.name:
+        expected = parts[0].lower()
+        break
+
+if not expected:
+    raise SystemExit(f"error: {checksums} has no entry for {artifact.name}")
+
+actual = hashlib.sha256(artifact.read_bytes()).hexdigest()
+if actual != expected:
+    raise SystemExit(f"error: SHA-256 mismatch for {artifact.name}: expected {expected}, got {actual}")
+
+with tarfile.open(artifact, "r:gz") as tf:
+    members = tf.getmembers()
+    for m in members:
+        parts = Path(m.name).parts
+        if m.name.startswith("/") or ".." in parts or m.issym() or m.islnk():
+            raise SystemExit(f"error: unsafe tar member {m.name!r} in {artifact}")
+    non_empty_files = [m.name for m in members if m.isfile() and m.size > 0]
+    if not non_empty_files:
+        raise SystemExit(f"error: {artifact} contains no non-empty regular files (empty archive)")
+    if "BUILD_METADATA.txt" not in non_empty_files:
+        raise SystemExit(f"error: {artifact} missing non-empty BUILD_METADATA.txt (found {non_empty_files})")
+PY
+echo "artifact verified: $ARTIFACT"

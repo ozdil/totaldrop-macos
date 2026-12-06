@@ -153,7 +153,7 @@ jobs:
 
   gate:
     name: CI
-    if: always()
+    if: ${{ !cancelled() }}
     needs: [rust-bridge, macos-dual-arch, deny, reuse, secrets]
     runs-on: ubuntu-latest
     steps:

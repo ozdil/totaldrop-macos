@@ -1,8 +1,10 @@
 # SPDX-FileCopyrightText: 2026 The TotalDrop Contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# Dedicated sub-platform x CPU cloud packaging & Sigstore provenance workflow
+# Dedicated sub-platform x CPU cloud packaging verification workflow
 # for `macos-homebrew-x86_64` (`totaldrop-macos`, ADR 0020).
+# Sigstore OIDC build provenance attestation is intentionally disabled here
+# until real compiled binaries replace placeholder metadata-only archives.
 name: Package (homebrew / x86_64)
 
 on:
@@ -26,10 +28,9 @@ jobs:
   package:
     name: Build & Verify (homebrew / x86_64)
     runs-on: macos-latest
+    timeout-minutes: 15
     permissions:
       contents: read
-      id-token: write
-      attestations: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -58,8 +59,3 @@ jobs:
             ${{ runner.temp }}/dist-homebrew-x86_64/TotalDrop-0.3.0-beta.6-homebrew-x86_64.tar.gz
             ${{ runner.temp }}/dist-homebrew-x86_64/SHA256SUMS
           if-no-files-found: error
-      - name: Attest Sigstore OIDC build provenance on release tags
-        if: startsWith(github.ref, 'refs/tags/macos-homebrew-x86_64-v')
-        uses: actions/attest-build-provenance@a2bbfa25375fe432b6a289bc6b6cd05ecd0c4c32 # v2.4.0
-        with:
-          subject-path: ${{ runner.temp }}/dist-homebrew-x86_64/TotalDrop-0.3.0-beta.6-homebrew-x86_64.tar.gz

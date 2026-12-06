@@ -211,7 +211,14 @@ pub fn decode_macos_file_url(raw_url: &str) -> Option<PathBuf> {
     if decoded.is_empty() || decoded.contains('\0') {
         return None;
     }
-    Some(PathBuf::from(decoded))
+    let path = PathBuf::from(decoded);
+    if path
+        .components()
+        .any(|component| matches!(component, std::path::Component::ParentDir))
+    {
+        return None;
+    }
+    Some(path)
 }
 
 fn hex_nibble(byte: u8) -> Option<u8> {
@@ -335,20 +342,100 @@ pub fn validate_finder_file_urls(
     }
 }
 
+#[cfg(unix)]
+fn unix_o_nofollow() -> i32 {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    ))]
+    {
+        0x0100
+    }
+    #[cfg(all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "x86", target_arch = "riscv64")
+    ))]
+    {
+        0x20000
+    }
+    #[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
+    {
+        0x10000
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+        all(
+            target_os = "linux",
+            any(
+                target_arch = "x86_64",
+                target_arch = "x86",
+                target_arch = "riscv64",
+                target_arch = "aarch64",
+                target_arch = "arm"
+            )
+        )
+    )))]
+    {
+        0
+    }
+}
+
 fn inspect_readable_path(path: &Path) -> Option<(bool, u64)> {
     let metadata = std::fs::symlink_metadata(path).ok()?;
     if metadata.file_type().is_symlink() {
         // TotalDrop does not follow symlinks out of a shared selection.
         return None;
     }
-    if metadata.is_dir() {
-        let _iter = std::fs::read_dir(path).ok()?;
-        Some((true, 0))
-    } else if metadata.is_file() {
-        let _file = std::fs::File::open(path).ok()?;
-        Some((false, metadata.len()))
-    } else {
-        None
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+
+        let mut opts = std::fs::OpenOptions::new();
+        opts.read(true);
+        let nofollow = unix_o_nofollow();
+        if nofollow != 0 {
+            opts.custom_flags(nofollow);
+        }
+        let opened = opts.open(path).ok()?;
+        let fd_meta = opened.metadata().ok()?;
+        if fd_meta.dev() != metadata.dev() || fd_meta.ino() != metadata.ino() {
+            return None;
+        }
+        if fd_meta.is_dir() {
+            let _iter = std::fs::read_dir(path).ok()?;
+            Some((true, 0))
+        } else if fd_meta.is_file() {
+            Some((false, fd_meta.len()))
+        } else {
+            None
+        }
+    }
+
+    #[cfg(not(unix))]
+    {
+        if metadata.is_dir() {
+            let _iter = std::fs::read_dir(path).ok()?;
+            Some((true, 0))
+        } else if metadata.is_file() {
+            let file = std::fs::File::open(path).ok()?;
+            let fd_meta = file.metadata().ok()?;
+            if !fd_meta.is_file() {
+                return None;
+            }
+            Some((false, fd_meta.len()))
+        } else {
+            None
+        }
     }
 }
 
@@ -932,6 +1019,55 @@ mod tests {
             validate_finder_file_urls(&[ok_url], WindowActivity::OfferPending, true, &bundle);
         assert!(busy_batch.busy);
         assert!(busy_batch.accepted.is_empty());
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn finder_file_url_decoder_rejects_parent_dir_traversal() {
+        assert_eq!(
+            decode_macos_file_url("file:///Users/ada/../etc/passwd"),
+            None
+        );
+        assert_eq!(
+            decode_macos_file_url("file:///Users/ada/%2e%2e/etc/passwd"),
+            None
+        );
+        let bundle = english_bundle();
+        let batch = validate_finder_file_urls(
+            &[
+                "file:///Users/ada/../etc/passwd".to_owned(),
+                "file:///Users/ada/%2E%2E/secret.txt".to_owned(),
+            ],
+            WindowActivity::Idle,
+            false,
+            &bundle,
+        );
+        assert!(batch.accepted.is_empty());
+        assert_eq!(batch.skipped.len(), 2);
+        assert_eq!(batch.skipped[0].1, FinderSkipReason::NotLocalFileUrl);
+        assert_eq!(batch.skipped[1].1, FinderSkipReason::NotLocalFileUrl);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn finder_validator_rejects_symlinks_on_disk() {
+        use std::os::unix::fs::symlink;
+
+        let bundle = english_bundle();
+        let temp_dir = std::env::temp_dir().join("totaldrop-macos-bridge-symlink-test");
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        std::fs::create_dir_all(&temp_dir).unwrap();
+        let real_file = temp_dir.join("real.txt");
+        let link_file = temp_dir.join("alias.txt");
+        std::fs::write(&real_file, b"secret").unwrap();
+        symlink(&real_file, &link_file).unwrap();
+
+        let link_url = format!("file://{}", link_file.display());
+        let batch = validate_finder_file_urls(&[link_url], WindowActivity::Idle, true, &bundle);
+        assert!(batch.accepted.is_empty());
+        assert_eq!(batch.skipped.len(), 1);
+        assert_eq!(batch.skipped[0].1, FinderSkipReason::UnreadableOnDisk);
 
         let _ = std::fs::remove_dir_all(&temp_dir);
     }

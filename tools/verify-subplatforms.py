@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+import gzip
+import hashlib
 import shutil
 import subprocess
 import sys
@@ -68,27 +70,55 @@ def main() -> int:
         subprocess.run(["sh", build_rel, "--check-recipe"], cwd=REPO_ROOT, check=True, stdout=subprocess.DEVNULL)
         subprocess.run(["sh", verify_rel, "--check-recipe"], cwd=REPO_ROOT, check=True, stdout=subprocess.DEVNULL)
 
-        # End-to-end staged archive build + SHA256SUMS verification on portable tar.gz units
-        if fmt in ("tar-gz", "static-tar-gz", "wasm32-simd128", "wasm32-baseline") and shutil.which("tar") and shutil.which("sha256sum"):
+        # End-to-end staged archive build, determinism, SHA256SUMS, and empty-gzip rejection checks
+        if fmt in ("dmg", "pkg", "homebrew", "tar-gz", "static-tar-gz", "wasm32-simd128", "wasm32-baseline"):
             with tempfile.TemporaryDirectory() as tmp:
                 tmp_path = Path(tmp)
                 stage_in = tmp_path / "stage"
-                out_dir = tmp_path / "out"
+                out_dir_a = tmp_path / "out_a"
+                out_dir_b = tmp_path / "out_b"
                 stage_in.mkdir()
-                (stage_in / "totaldrop").write_bytes(b"#!/bin/sh\necho totaldrop\n")
-                (stage_in / "totaldrop.wasm").write_bytes(b"\x00asm\x01\x00\x00\x00")
+                (stage_in / "SOURCE_COMMIT.txt").write_text("unit=smoke\nsha=0000000\n", encoding="utf-8")
                 subprocess.run(
-                    ["sh", build_rel, "--package-staged", stage_in.as_posix(), out_dir.as_posix()],
+                    ["sh", build_rel, "--package-staged", stage_in.as_posix(), out_dir_a.as_posix()],
                     cwd=REPO_ROOT,
                     check=True,
                     stdout=subprocess.DEVNULL,
                 )
                 subprocess.run(
-                    ["sh", verify_rel, out_dir.as_posix()],
+                    ["sh", build_rel, "--package-staged", stage_in.as_posix(), out_dir_b.as_posix()],
                     cwd=REPO_ROOT,
                     check=True,
                     stdout=subprocess.DEVNULL,
                 )
+                sums_a = (out_dir_a / "SHA256SUMS").read_text(encoding="utf-8")
+                sums_b = (out_dir_b / "SHA256SUMS").read_text(encoding="utf-8")
+                if sums_a != sums_b:
+                    print(f"error: non-deterministic output in {build_rel}: {sums_a!r} != {sums_b!r}", file=sys.stderr)
+                    return 1
+                subprocess.run(
+                    ["sh", verify_rel, out_dir_a.as_posix()],
+                    cwd=REPO_ROOT,
+                    check=True,
+                    stdout=subprocess.DEVNULL,
+                )
+                # Regression check: verify.sh MUST reject a 20-byte empty gzip stream (macOS BSD tar bug)
+                empty_dir = tmp_path / "empty_gz"
+                empty_dir.mkdir()
+                empty_art = empty_dir / data["artifact_name"]
+                with gzip.GzipFile(filename="", mode="wb", fileobj=empty_art.open("wb"), mtime=0) as gz_fh:
+                    gz_fh.write(b"")
+                empty_sha = hashlib.sha256(empty_art.read_bytes()).hexdigest()
+                (empty_dir / "SHA256SUMS").write_text(f"{empty_sha}  {empty_art.name}\n", encoding="utf-8")
+                bad = subprocess.run(
+                    ["sh", verify_rel, empty_dir.as_posix()],
+                    cwd=REPO_ROOT,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                if bad.returncode == 0:
+                    print(f"error: {verify_rel} accepted an empty gzip archive!", file=sys.stderr)
+                    return 1
                 portable_tested += 1
 
     print(

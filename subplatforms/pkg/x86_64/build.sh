@@ -29,8 +29,45 @@ if [ "${1:-}" = "--package-staged" ]; then
   trap 'rm -rf "$stage_root"' EXIT
   cp -R "$STAGE_IN/." "$stage_root/" 2>/dev/null || true
   printf 'unit=%s\narch=%s\nformat=%s\ntarget=%s\n' "macos-pkg-x86_64" "x86_64" "pkg" "x86_64-apple-darwin" >"$stage_root/BUILD_METADATA.txt"
-  tar --sort=name --mtime="@${SOURCE_DATE_EPOCH:-1760000000}" --owner=0 --group=0 --numeric-owner -cf - -C "$stage_root" . | gzip -n >"$OUT_DIR/TotalDrop-0.3.0-beta.6-x86_64.pkg"
-  (cd "$OUT_DIR" && sha256sum "TotalDrop-0.3.0-beta.6-x86_64.pkg" >SHA256SUMS)
+  python3 - "$stage_root" "$OUT_DIR/TotalDrop-0.3.0-beta.6-x86_64.pkg" "$OUT_DIR/SHA256SUMS" "${SOURCE_DATE_EPOCH:-1760000000}" <<'PY'
+import gzip
+import hashlib
+import sys
+import tarfile
+from pathlib import Path
+
+stage_root = Path(sys.argv[1])
+archive_path = Path(sys.argv[2])
+checksums_path = Path(sys.argv[3])
+epoch = int(sys.argv[4])
+
+entries = sorted(stage_root.rglob("*"), key=lambda p: p.relative_to(stage_root).as_posix())
+if not entries:
+    raise SystemExit("error: staging directory is empty; refusing to emit an empty archive")
+
+with archive_path.open("wb") as raw_fh:
+    with gzip.GzipFile(filename="", mode="wb", fileobj=raw_fh, mtime=0) as gz_fh:
+        with tarfile.open(fileobj=gz_fh, mode="w", format=tarfile.USTAR_FORMAT) as tf:
+            for path in entries:
+                rel = path.relative_to(stage_root).as_posix()
+                if path.is_symlink():
+                    raise SystemExit(f"error: refusing to package symlink {rel!r}")
+                info = tf.gettarinfo(str(path), arcname=rel)
+                info.uid = 0
+                info.gid = 0
+                info.uname = ""
+                info.gname = ""
+                info.mtime = epoch
+                info.mode = 0o755 if path.is_dir() or (info.mode & 0o111) else 0o644
+                if path.is_file():
+                    with path.open("rb") as fh:
+                        tf.addfile(info, fh)
+                else:
+                    tf.addfile(info)
+
+digest = hashlib.sha256(archive_path.read_bytes()).hexdigest()
+checksums_path.write_text(f"{digest}  {archive_path.name}\n", encoding="utf-8")
+PY
   echo "packaged macos-pkg-x86_64 -> $OUT_DIR/TotalDrop-0.3.0-beta.6-x86_64.pkg"
   exit 0
 fi
