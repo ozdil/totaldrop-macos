@@ -84,6 +84,11 @@ def main() -> int:
     for plist_rel in ("target-arm64/Info.plist", "target-arm64/FinderShareExtension-Info.plist"):
         check_contains(plist_rel, "<string>@VERSION@</string>", "@VERSION@ placeholder")
         check_contains(plist_rel, "<string>@BUILD_NUMBER@</string>", "@BUILD_NUMBER@ placeholder")
+    check_contains(
+        "target-arm64/Info.plist",
+        "<key>LSFileQuarantineEnabled</key>",
+        "macOS Gatekeeper LSFileQuarantineEnabled=true",
+    )
 
     # 4. Target build, DMG, and Homebrew Cask scripts
     for script_rel in (

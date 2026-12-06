@@ -372,4 +372,35 @@ struct LinkAndShareTests {
         #expect(model.selectedFiles == [localFile])
         #expect(model.transientBanner != nil)
     }
+
+    @Test("stopActiveTransfer awaits bounded stop-notice window before calling destroySession")
+    @MainActor
+    func stopActiveTransferAwaitsBoundedStopNoticeBeforeDestroy() async {
+        let mock = MockSessionBridge()
+        let model = MacAppModel(
+            bridge: mock,
+            preferredLanguages: ["en-US"],
+            numericLocale: "en_US",
+            stopNoticeGraceDuration: .milliseconds(120)
+        )
+        model.receiveInputCode = "7-harbor-rocket"
+        model.startReceiveConnection()
+        #expect(model.phase == .connecting(code: "7-harbor-rocket"))
+
+        model.stopActiveTransfer()
+        #expect(model.phase == .idle)
+        #expect(mock.stoppedHandles == [100])
+        #expect(mock.destroyedHandles.isEmpty)
+
+        mock.queuedEvents[100] = [
+            .failed(
+                headlineKey: "errorStopped",
+                headline: "Stopped.",
+                cause: nil,
+                technicalDetail: "stopped"
+            ),
+        ]
+        await model.awaitPendingTeardowns()
+        #expect(mock.destroyedHandles == [100])
+    }
 }
