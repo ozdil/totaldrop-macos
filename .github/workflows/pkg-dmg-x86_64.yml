@@ -27,7 +27,7 @@ concurrency:
 jobs:
   package:
     name: Build & Verify (dmg / x86_64)
-    runs-on: macos-latest
+    runs-on: macos-15
     timeout-minutes: 15
     permissions:
       contents: read

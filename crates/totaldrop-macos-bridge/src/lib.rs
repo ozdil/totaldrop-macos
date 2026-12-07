@@ -342,53 +342,6 @@ pub fn validate_finder_file_urls(
     }
 }
 
-#[cfg(unix)]
-fn unix_o_nofollow() -> i32 {
-    #[cfg(any(
-        target_os = "macos",
-        target_os = "ios",
-        target_os = "freebsd",
-        target_os = "openbsd",
-        target_os = "netbsd",
-        target_os = "dragonfly"
-    ))]
-    {
-        0x0100
-    }
-    #[cfg(all(
-        target_os = "linux",
-        any(target_arch = "x86_64", target_arch = "x86", target_arch = "riscv64")
-    ))]
-    {
-        0x20000
-    }
-    #[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
-    {
-        0x10000
-    }
-    #[cfg(not(any(
-        target_os = "macos",
-        target_os = "ios",
-        target_os = "freebsd",
-        target_os = "openbsd",
-        target_os = "netbsd",
-        target_os = "dragonfly",
-        all(
-            target_os = "linux",
-            any(
-                target_arch = "x86_64",
-                target_arch = "x86",
-                target_arch = "riscv64",
-                target_arch = "aarch64",
-                target_arch = "arm"
-            )
-        )
-    )))]
-    {
-        0
-    }
-}
-
 fn inspect_readable_path(path: &Path) -> Option<(bool, u64)> {
     let metadata = std::fs::symlink_metadata(path).ok()?;
     if metadata.file_type().is_symlink() {
@@ -402,10 +355,7 @@ fn inspect_readable_path(path: &Path) -> Option<(bool, u64)> {
 
         let mut opts = std::fs::OpenOptions::new();
         opts.read(true);
-        let nofollow = unix_o_nofollow();
-        if nofollow != 0 {
-            opts.custom_flags(nofollow);
-        }
+        opts.custom_flags(libc::O_NOFOLLOW);
         let opened = opts.open(path).ok()?;
         let fd_meta = opened.metadata().ok()?;
         if fd_meta.dev() != metadata.dev() || fd_meta.ino() != metadata.ino() {
