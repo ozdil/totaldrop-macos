@@ -2,7 +2,14 @@
 // SPDX-FileCopyrightText: 2026 The TotalDrop Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import Foundation
 import PackageDescription
+
+let buildEnv = ProcessInfo.processInfo.environment
+let enableCodeQLLinkStubs =
+    buildEnv["CODEQL_ACTION_INIT_HAS_RUN"] == "true"
+    || buildEnv["CODEQL_EXTRACTOR_SWIFT_ROOT"] != nil
+    || buildEnv["TOTALDROP_CODEQL_LINK_STUBS"] == "1"
 
 let package = Package(
     name: "TotalDropMac",
@@ -25,7 +32,10 @@ let package = Package(
         .target(
             name: "CTotalDropMacFFI",
             path: "Sources/CTotalDropMacFFI",
-            publicHeadersPath: "include"
+            publicHeadersPath: "include",
+            cSettings: enableCodeQLLinkStubs
+                ? [.define("TOTALDROP_CODEQL_LINK_STUBS", to: "1")]
+                : []
         ),
         .executableTarget(
             name: "TotalDropMac",
