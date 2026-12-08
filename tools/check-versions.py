@@ -17,6 +17,8 @@ Enforces single-source parity across:
 from __future__ import annotations
 
 import re
+import shutil
+import subprocess
 import sys
 import tomllib
 from pathlib import Path
@@ -72,13 +74,57 @@ def main() -> int:
     if not m_core or m_core.group(1) != EXPECTED_CORE_VERSION:
         fail(f"crates/totaldrop-macos-ffi/src/lib.rs CORE_VERSION != {EXPECTED_CORE_VERSION!r}")
 
-    # 2. C ABI header parity between Rust crate and SwiftPM C module
+    # 2. C ABI header parity between Rust crate and SwiftPM C module (+ CodeQL link-stub parity)
     rust_hdr = REPO_ROOT / "crates/totaldrop-macos-ffi/include/totaldrop_macos_ffi.h"
     swift_hdr = REPO_ROOT / "ui-swiftui-macos/Sources/CTotalDropMacFFI/include/totaldrop_macos_ffi.h"
     if not rust_hdr.is_file() or not swift_hdr.is_file():
         fail("missing totaldrop_macos_ffi.h in Rust crate or SwiftPM CTotalDropMacFFI")
     if rust_hdr.read_bytes() != swift_hdr.read_bytes():
         fail("totaldrop_macos_ffi.h drifted between crates/totaldrop-macos-ffi and ui-swiftui-macos")
+
+    shim_c = REPO_ROOT / "ui-swiftui-macos/Sources/CTotalDropMacFFI/shim.c"
+    if not shim_c.is_file():
+        fail("missing ui-swiftui-macos/Sources/CTotalDropMacFFI/shim.c")
+    shim_text = shim_c.read_text(encoding="utf-8")
+    guard = "#if defined(TOTALDROP_CODEQL_LINK_STUBS) && TOTALDROP_CODEQL_LINK_STUBS == 1"
+    if guard not in shim_text:
+        fail(f"shim.c must guard CodeQL link stubs behind {guard!r}")
+    fn_re = re.compile(r"(?:void|char\s*\*|uint64_t|int32_t)\s*(totaldrop_mac_[a-z0-9_]+)\s*\(")
+    hdr_fns = set(fn_re.findall(swift_hdr.read_text(encoding="utf-8")))
+    shim_fns = set(fn_re.findall(shim_text))
+    if not hdr_fns or hdr_fns != shim_fns:
+        fail(
+            f"CTotalDropMacFFI shim.c symbol mismatch: missing={sorted(hdr_fns - shim_fns)}, "
+            f"extra={sorted(shim_fns - hdr_fns)}"
+        )
+    check_contains(
+        "ui-swiftui-macos/Package.swift",
+        "TOTALDROP_CODEQL_LINK_STUBS",
+        "CodeQL-gated link stub macro",
+    )
+    cc = shutil.which("cc")
+    if cc:
+        inc_dir = str(swift_hdr.parent)
+        for extra_flags in ([], ["-DTOTALDROP_CODEQL_LINK_STUBS=1"]):
+            proc = subprocess.run(
+                [
+                    cc,
+                    "-std=c11",
+                    "-Wall",
+                    "-Wextra",
+                    "-Werror",
+                    "-pedantic",
+                    "-fsyntax-only",
+                    f"-I{inc_dir}",
+                    *extra_flags,
+                    str(shim_c),
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if proc.returncode != 0:
+                fail(f"shim.c C11 check failed ({extra_flags}): {proc.stderr.strip()}")
 
     # 3. Info.plist & FinderShareExtension-Info.plist separate short version vs numeric build
     for plist_rel in ("target-arm64/Info.plist", "target-arm64/FinderShareExtension-Info.plist"):
