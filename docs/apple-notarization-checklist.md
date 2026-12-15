@@ -29,7 +29,13 @@ Certificates, Identifiers & Profiles -> Certificates**:
 
 ---
 
-## 2. Required GitHub Actions Secrets (`totaldrop-app/totaldrop-macos`)
+## 2. Required GitHub Actions Environment Secrets (`macos-release` in `totaldrop-app/totaldrop-macos`)
+
+Configure a protected GitHub Actions environment named **`macos-release`** with
+**required co-maintainer reviewers** and deployment branch/tag policies
+restricted strictly to `main` and `macos-v*` tags. Store all Apple signing and
+Notary secrets **exclusively inside `macos-release`** (never as repository-wide
+secrets).
 
 Base64-encode binary `.p12` and `.p8` files cleanly with zero line wraps:
 ```bash
