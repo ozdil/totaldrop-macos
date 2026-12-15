@@ -61,11 +61,13 @@ Before cutting a release tag `macos-v<VERSION>`, update and verify:
 
 ### Step A — Dry-Run Verification (`workflow_dispatch`)
 Before tagging, trigger **macOS Release (.dmg, .pkg, Homebrew Cask)** manually
-on `main` (`workflow_dispatch`) to verify:
+on `main` (`workflow_dispatch`; the workflow rejects non-`main` refs, enforces
+`origin/main` ancestry, and gates behind the protected `macos-release`
+environment with required co-maintainer approval) to verify:
 - Full `arm64` + `x86_64` + `universal` builds on pinned `macos-15`
 - Inside-out Hardened Runtime signing (`entitlements-direct.plist` + `FinderShareExtension-entitlements.plist`)
 - Real UDZO `.dmg`, XAR `.pkg`, `SHA256SUMS`, and rendered `Casks/totaldrop.rb` (`ruby -c` verified)
-- Set `require_notarization=true` once Apple Developer secrets are configured to fail fast on any secret misconfiguration.
+- Set `require_notarization=true` once Apple Developer secrets are configured inside the `macos-release` environment to fail fast on any secret misconfiguration.
 
 ### Step B — Tag & Release (`macos-v<VERSION>`)
 1. Confirm the target commit is already merged on `main` after co-maintainer review (`GOVERNANCE.md`).
