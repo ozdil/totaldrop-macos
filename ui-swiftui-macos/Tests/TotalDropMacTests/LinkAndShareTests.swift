@@ -250,7 +250,7 @@ struct LinkAndShareTests {
         #expect(model.transientBanner != nil)
     }
 
-    @Test("Routes incoming URL to Receive when idle and preserves active send when busy")
+    @Test("Routes incoming URL to Receive when idle without auto-connecting (T19) and preserves active send when busy")
     @MainActor
     func incomingURLIdleAndBusyRouting() throws {
         let mock = MockSessionBridge()
@@ -259,9 +259,8 @@ struct LinkAndShareTests {
         idleModel.handleIncomingURL(firstLink)
         #expect(idleModel.selectedTab == .receive)
         #expect(idleModel.receiveInputCode == "7-harbor-rocket")
-        #expect(idleModel.phase == .connecting(code: "7-harbor-rocket"))
-        #expect(mock.startedReceives == ["7-harbor-rocket"])
-        idleModel.stopActiveTransfer()
+        #expect(idleModel.phase == .idle)
+        #expect(mock.startedReceives.isEmpty)
 
         let busyMock = MockSessionBridge()
         let busyModel = MacAppModel(bridge: busyMock, preferredLanguages: ["en-US"], numericLocale: "en_US")

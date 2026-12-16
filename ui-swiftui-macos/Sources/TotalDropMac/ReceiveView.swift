@@ -360,8 +360,8 @@ public struct ReceiveView: View {
                 return
             }
             if let code = model.extractCodeFromClipboardText(payload) {
+                model.transientBanner = nil
                 model.receiveInputCode = code
-                model.startReceiveConnection()
             } else {
                 model.transientBanner = model.t("receiveQrNotFound", fallback: "There is no TotalDrop code in that image.")
             }
