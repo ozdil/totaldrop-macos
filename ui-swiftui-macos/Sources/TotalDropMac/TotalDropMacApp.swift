@@ -190,7 +190,6 @@ public final class MacAppModel {
             transientBanner = nil
             selectedTab = .receive
             receiveInputCode = displayCode
-            startReceiveConnection()
         case "busy":
             transientBanner = result.message
                 ?? t("linkBusy", fallback: "Finish or stop what is on the screen, then open the link again.")
