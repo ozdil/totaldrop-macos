@@ -73,8 +73,14 @@ if not team_id:
 if team_id:
     out_ent["com.apple.developer.team-identifier"] = team_id
 
-if expected_bundle_id != "app.totaldrop.mac" and "com.apple.developer.associated-domains" not in ent:
-    out_ent.pop("com.apple.developer.associated-domains", None)
+if expected_bundle_id == "app.totaldrop.mac.FinderShareExtension":
+    allowed_ext_keys = {
+        "com.apple.security.app-sandbox",
+        "com.apple.security.application-groups",
+        "com.apple.application-identifier",
+        "com.apple.developer.team-identifier",
+    }
+    out_ent = {k: v for k, v in out_ent.items() if k in allowed_ext_keys}
 
 with Path(out_ent_path).open("wb") as fh:
     plistlib.dump(out_ent, fh, fmt=plistlib.FMT_XML)
@@ -99,7 +105,7 @@ if [[ -d "${EXT_BUNDLE}" ]]; then
     "${EXT_BUNDLE}" \
     "app.totaldrop.mac.FinderShareExtension" \
     "FinderShareExtension.appex" \
-    "${ROOT_DIR}/target-arm64/entitlements.plist" \
+    "${ROOT_DIR}/target-arm64/FinderShareExtension.entitlements.plist" \
     "${EXT_ENTITLEMENTS}"
   codesign \
     --force \
