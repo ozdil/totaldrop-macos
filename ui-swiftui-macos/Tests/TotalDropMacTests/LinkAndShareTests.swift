@@ -579,7 +579,8 @@ struct LinkAndShareTests {
         model.textPayload = String(repeating: "a", count: Int(maxBytes) + 1)
         model.beginSend()
         if case .failed(let headline, _, _) = model.phase {
-            #expect(headline.contains("1 MB"))
+            #expect(headline == model.l10n.textTooLongMessage)
+            #expect(headline.contains("1.0 MB"))
             #expect(mock.startedSendTexts.isEmpty)
         } else {
             Issue.record("expected .failed for oversized text, got \(model.phase)")
