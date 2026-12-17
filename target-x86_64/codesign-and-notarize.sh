@@ -25,21 +25,27 @@ fi
 
 echo "==> [x86_64] Signing with Developer ID Application + Hardened Runtime"
 
+TMP_ENT_DIR="$(mktemp -d)"
+trap 'rm -rf "${TMP_ENT_DIR}"' EXIT
+
 embed_and_verify_profile() {
   local profile_path="$1"
   local target_bundle="$2"
   local expected_bundle_id="$3"
   local label="$4"
+  local base_entitlements="$5"
+  local out_entitlements="$6"
 
   if [[ -z "${profile_path}" || ! -f "${profile_path}" ]]; then
     echo "error: missing Developer ID provisioning profile for ${label} (set APPLE_APP_PROVISIONING_PROFILE / APPLE_EXT_PROVISIONING_PROFILE)" >&2
     exit 1
   fi
 
-  python3 - "${profile_path}" "${expected_bundle_id}" <<'PY'
+  python3 - "${profile_path}" "${expected_bundle_id}" "${base_entitlements}" "${out_entitlements}" <<'PY'
 import plistlib, subprocess, sys
+from pathlib import Path
 
-profile_path, expected_bundle_id = sys.argv[1], sys.argv[2]
+profile_path, expected_bundle_id, base_ent_path, out_ent_path = sys.argv[1:5]
 xml_bytes = subprocess.check_output(["security", "cms", "-D", "-i", profile_path])
 doc = plistlib.loads(xml_bytes)
 ent = doc.get("Entitlements") or {}
@@ -54,28 +60,52 @@ if "group.app.totaldrop.mac" not in groups:
     raise SystemExit(
         f"error: provisioning profile {profile_path} does not authorize App Group 'group.app.totaldrop.mac' (got {groups!r})"
     )
+
+with Path(base_ent_path).open("rb") as fh:
+    out_ent = plistlib.load(fh)
+
+out_ent["com.apple.application-identifier"] = app_id
+team_id = str(ent.get("com.apple.developer.team-identifier") or "")
+if not team_id:
+    team_ids = doc.get("TeamIdentifier") or []
+    if team_ids:
+        team_id = str(team_ids[0])
+if team_id:
+    out_ent["com.apple.developer.team-identifier"] = team_id
+
+if expected_bundle_id != "app.totaldrop.mac" and "com.apple.developer.associated-domains" not in ent:
+    out_ent.pop("com.apple.developer.associated-domains", None)
+
+with Path(out_ent_path).open("wb") as fh:
+    plistlib.dump(out_ent, fh, fmt=plistlib.FMT_XML)
 PY
 
   cp "${profile_path}" "${target_bundle}/Contents/embedded.provisionprofile"
 }
 
+APP_ENTITLEMENTS="${TMP_ENT_DIR}/app.entitlements.plist"
 embed_and_verify_profile \
   "${APPLE_APP_PROVISIONING_PROFILE:-}" \
   "${APP_BUNDLE}" \
   "app.totaldrop.mac" \
-  "TotalDrop.app"
+  "TotalDrop.app" \
+  "${ROOT_DIR}/target-arm64/entitlements.plist" \
+  "${APP_ENTITLEMENTS}"
 
 if [[ -d "${EXT_BUNDLE}" ]]; then
+  EXT_ENTITLEMENTS="${TMP_ENT_DIR}/ext.entitlements.plist"
   embed_and_verify_profile \
     "${APPLE_EXT_PROVISIONING_PROFILE:-}" \
     "${EXT_BUNDLE}" \
     "app.totaldrop.mac.FinderShareExtension" \
-    "FinderShareExtension.appex"
+    "FinderShareExtension.appex" \
+    "${ROOT_DIR}/target-arm64/entitlements.plist" \
+    "${EXT_ENTITLEMENTS}"
   codesign \
     --force \
     --options runtime \
     --timestamp \
-    --entitlements "${ROOT_DIR}/target-arm64/entitlements.plist" \
+    --entitlements "${EXT_ENTITLEMENTS}" \
     --sign "${APPLE_DEVELOPER_ID_APPLICATION}" \
     "${EXT_BUNDLE}"
 fi
@@ -83,7 +113,7 @@ codesign \
   --force \
   --options runtime \
   --timestamp \
-  --entitlements "${ROOT_DIR}/target-arm64/entitlements.plist" \
+  --entitlements "${APP_ENTITLEMENTS}" \
   --sign "${APPLE_DEVELOPER_ID_APPLICATION}" \
   "${APP_BUNDLE}"
 

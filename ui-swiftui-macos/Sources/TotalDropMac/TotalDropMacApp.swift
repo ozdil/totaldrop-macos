@@ -362,6 +362,17 @@ public final class MacAppModel {
         let handle: UInt64
         if sendTextMode {
             guard !textPayload.isEmpty else { return }
+            let byteCount = UInt64(textPayload.utf8.count)
+            if let maxBytes = l10n.maxTextBytes, byteCount > maxBytes {
+                let headline = l10n.textTooLongMessage
+                    ?? t("sendTextTooLong", fallback: "A text can be at most 1 MB. Send a longer one as a file.")
+                phase = .failed(
+                    headline: headline,
+                    cause: nil,
+                    technicalDetail: "Text payload (\(byteCount) bytes) exceeds MAX_TEXT (\(maxBytes) bytes)."
+                )
+                return
+            }
             handle = bridge.startSendText(
                 text: textPayload,
                 config: config,
@@ -577,7 +588,8 @@ public final class MacAppModel {
             let filesOk,
             let filesFailed,
             _,
-            let formattedBytes,
+            _,
+            let summaryText,
             let isText,
             let savedTo,
             _,
@@ -598,14 +610,18 @@ public final class MacAppModel {
             }
             let folderURL = savedTo.map { URL(fileURLWithPath: $0, isDirectory: true) }
             let summary: String
-            if isText {
+            if !summaryText.isEmpty {
+                summary = summaryText
+            } else if isText {
                 summary = selectedTab == .send
                     ? t("sendTextDone", fallback: "The text arrived intact.")
                     : t("receiveTextDone", fallback: "Text received and verified")
             } else if filesFailed > 0 {
-                summary = "\(filesOk) verified · \(filesFailed) failed · \(formattedBytes)"
+                summary = t("errorOther", fallback: "Something went wrong")
             } else {
-                summary = "\(filesOk) file(s) · \(formattedBytes)"
+                summary = selectedTab == .send
+                    ? t("sendDone", fallback: "Sent and verified")
+                    : t("receiveDone", fallback: "Received and verified")
             }
             finishSession(
                 with: .completed(

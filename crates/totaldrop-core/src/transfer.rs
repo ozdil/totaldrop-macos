@@ -1341,6 +1341,7 @@ pub async fn accept_with_hook(
 
     let mut targets: Vec<Option<Target>> = Vec::with_capacity(offer.paths.len());
     let mut wanted = Vec::new();
+    let mut top_dirs_with_files: HashSet<PathBuf> = HashSet::new();
     let mut created = CreatedDirs {
         dirs: Vec::new(),
         keep: false,
@@ -1364,6 +1365,11 @@ pub async fn accept_with_hook(
             }
         }
         if entry.kind == EntryKind::File {
+            if let Some(top_seg) = safe.segments().first()
+                && safe.segments().len() > 1
+            {
+                top_dirs_with_files.insert(dest.join(rename_top(top_seg)));
+            }
             wanted.push((i as u64, Vec::new()));
             targets.push(Some(Target {
                 entry: entry.clone(),
@@ -1528,12 +1534,41 @@ pub async fn accept_with_hook(
     }
     created.keep = true;
     placed_files.sort_by_key(|(idx, _)| *idx);
-    report.placed = placed_files.into_iter().map(|(_, p)| p).collect();
-    if wanted.is_empty() {
-        for dir in &created.dirs {
-            if dir.parent() == Some(dest) {
-                report.placed.push(dir.clone());
+    let mut top_dirs_with_ok_files: HashSet<PathBuf> = HashSet::new();
+    let mut top_level_files: std::collections::HashMap<String, PathBuf> =
+        std::collections::HashMap::new();
+    for (idx, actual) in placed_files {
+        let Some(safe) = usize::try_from(idx).ok().and_then(|i| offer.paths.get(i)) else {
+            continue;
+        };
+        if safe.segments().len() == 1 {
+            if let Some(orig) = safe.segments().first() {
+                top_level_files.insert(orig.clone(), actual);
             }
+        } else if let Some(top_seg) = safe.segments().first() {
+            top_dirs_with_ok_files.insert(dest.join(rename_top(top_seg)));
+        }
+    }
+    let created_top_dirs: HashSet<PathBuf> = created
+        .dirs
+        .iter()
+        .filter(|dir| dir.parent() == Some(dest))
+        .cloned()
+        .collect();
+    let mut seen_placed: HashSet<PathBuf> = HashSet::new();
+    for (from, to) in &renames {
+        if let Some(actual) = top_level_files.get(from) {
+            if seen_placed.insert(actual.clone()) {
+                report.placed.push(actual.clone());
+            }
+            continue;
+        }
+        let dir = dest.join(to);
+        if created_top_dirs.contains(&dir)
+            && (!top_dirs_with_files.contains(&dir) || top_dirs_with_ok_files.contains(&dir))
+            && seen_placed.insert(dir.clone())
+        {
+            report.placed.push(dir);
         }
     }
     report.bytes = done.load(Ordering::Relaxed);
@@ -2278,6 +2313,86 @@ mod tests {
         assert_eq!(report.files_ok, 1);
         assert_eq!(report.files_failed, 1);
         assert_eq!(report.placed, vec![dest.join("good.txt")]);
+        assert!(!dest.join("bad.txt").exists());
+        let _ = std::fs::remove_dir_all(&dest);
+    }
+
+    #[tokio::test]
+    async fn mixed_offer_reports_top_level_files_and_dirs_excluding_failed_only_dirs() {
+        let (sender, receiver) =
+            crate::transport::testing::over_slow_relay(Duration::from_millis(1)).await;
+        let (schan, mut rchan, skeys, scert) = secure_pair(&sender, &receiver).await;
+        let dest = std::env::temp_dir().join(format!("td-placed-mixed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dest);
+        std::fs::create_dir_all(&dest).unwrap();
+
+        let dir_entry = |path: &[&str]| SourceEntry {
+            entry: Entry {
+                path: path.iter().map(|p| (*p).to_owned()).collect(),
+                kind: EntryKind::Dir,
+                size: 0,
+                hash: None,
+                mtime: None,
+            },
+            source: None,
+        };
+
+        let doc_bytes = b"doc-payload";
+        let top_bytes = b"top-payload";
+        let bad_bytes = b"corrupt-payload";
+        let entries = vec![
+            dir_entry(&["Docs"]),
+            bytes_entry(
+                &["Docs", "a.txt"],
+                doc_bytes,
+                *blake3::hash(doc_bytes).as_bytes(),
+            ),
+            dir_entry(&["Empty"]),
+            dir_entry(&["BadDir"]),
+            bytes_entry(&["BadDir", "corrupt.bin"], bad_bytes, [0xEEu8; 32]),
+            bytes_entry(&["top.txt"], top_bytes, *blake3::hash(top_bytes).as_bytes()),
+            bytes_entry(&["bad.txt"], bad_bytes, [0xFFu8; 32]),
+        ];
+        let send = {
+            let sender = sender.clone();
+            tokio::spawn(async move {
+                send_files(
+                    &sender,
+                    schan,
+                    &skeys,
+                    entries,
+                    false,
+                    Arc::new(|_, _| {}),
+                    &Stop::new(),
+                )
+                .await
+            })
+        };
+
+        let offer = receive_offer(&mut rchan, &scert).await.unwrap();
+        let report = accept_with_hook(
+            &receiver,
+            rchan,
+            offer,
+            &dest,
+            Arc::new(|_, _| {}),
+            &Stop::new(),
+            None,
+        )
+        .await
+        .unwrap();
+        let _ = send.await.unwrap().unwrap();
+
+        assert_eq!(report.files_ok, 2);
+        assert_eq!(report.files_failed, 2);
+        assert_eq!(
+            report.placed,
+            vec![dest.join("Docs"), dest.join("Empty"), dest.join("top.txt")]
+        );
+        assert!(dest.join("Docs").join("a.txt").is_file());
+        assert!(dest.join("Empty").is_dir());
+        assert!(dest.join("top.txt").is_file());
+        assert!(!dest.join("BadDir").join("corrupt.bin").exists());
         assert!(!dest.join("bad.txt").exists());
         let _ = std::fs::remove_dir_all(&dest);
     }

@@ -346,6 +346,7 @@ struct LinkAndShareTests {
                 filesFailed: 0,
                 bytes: 2048,
                 formattedBytes: "2 kB",
+                summaryText: "Saved to TotalDrop",
                 isText: false,
                 savedTo: "/Users/ada/Downloads/TotalDrop",
                 placed: ["report.pdf"],
@@ -504,21 +505,24 @@ struct LinkAndShareTests {
         declineModel.stopActiveTransfer()
     }
 
-    @Test("Done event distinguishes full success, partial failure, and total verification failure")
+    @Test("Done event distinguishes full success, localized partial failure, and total verification failure")
     @MainActor
     func doneEventHandlesFilesFailed() {
         let mock = MockSessionBridge()
         let model = MacAppModel(bridge: mock, preferredLanguages: ["en-US"], numericLocale: "en_US")
 
-        // Partial file transfer: 2 ok, 1 failed -> completed with filesFailed == 1.
+        // Partial file transfer: 2 ok, 1 failed -> completed with filesFailed == 1,
+        // preserving Rust-localized summaryText and savedFolder access.
         model.receiveInputCode = "7-harbor-rocket"
         model.startReceiveConnection()
+        let localizedPartial = "2 items · 4.1 kB · One file did not arrive intact and was discarded."
         model.applySessionEvent(
             .done(
                 filesOk: 2,
                 filesFailed: 1,
                 bytes: 4096,
                 formattedBytes: "4 kB",
+                summaryText: localizedPartial,
                 isText: false,
                 savedTo: "/Users/ada/Downloads/TotalDrop",
                 placed: ["a.txt", "b.txt"],
@@ -528,9 +532,10 @@ struct LinkAndShareTests {
                 textHadHiddenControls: false
             )
         )
-        if case .completed(let summary, let failed, _, _, _, _, _) = model.phase {
+        if case .completed(let summary, let failed, let folder, _, _, _, _) = model.phase {
             #expect(failed == 1)
-            #expect(summary.contains("1 failed"))
+            #expect(summary == localizedPartial)
+            #expect(folder?.path == "/Users/ada/Downloads/TotalDrop")
         } else {
             Issue.record("expected partial .completed phase, got \(model.phase)")
         }
@@ -544,6 +549,7 @@ struct LinkAndShareTests {
                 filesFailed: 1,
                 bytes: 64,
                 formattedBytes: "64 B",
+                summaryText: "",
                 isText: true,
                 savedTo: nil,
                 placed: [],
@@ -558,5 +564,33 @@ struct LinkAndShareTests {
         } else {
             Issue.record("expected .failed phase when filesOk == 0 and filesFailed == 1, got \(model.phase)")
         }
+    }
+
+    @Test("beginSend checks Rust MAX_TEXT boundary and shows localized limit message when oversized")
+    @MainActor
+    func beginSendChecksRustMaxTextLimit() throws {
+        let mock = MockSessionBridge()
+        let model = MacAppModel(bridge: mock, preferredLanguages: ["en-US"], numericLocale: "en_US")
+        let maxBytes = try #require(model.l10n.maxTextBytes)
+        #expect(maxBytes == 1_048_576)
+
+        model.sendTextMode = true
+        // Oversized by 1 byte -> localized limit message, no FFI send started.
+        model.textPayload = String(repeating: "a", count: Int(maxBytes) + 1)
+        model.beginSend()
+        if case .failed(let headline, _, _) = model.phase {
+            #expect(headline.contains("1 MB"))
+            #expect(mock.startedSendTexts.isEmpty)
+        } else {
+            Issue.record("expected .failed for oversized text, got \(model.phase)")
+        }
+
+        // Exact MAX_TEXT bytes remains valid and starts send.
+        model.resetCompletedOrFailed()
+        model.textPayload = String(repeating: "a", count: Int(maxBytes))
+        model.beginSend()
+        #expect(model.phase == .preparing)
+        #expect(mock.startedSendTexts.count == 1)
+        model.stopActiveTransfer()
     }
 }

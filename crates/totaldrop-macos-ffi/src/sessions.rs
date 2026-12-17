@@ -146,6 +146,7 @@ pub(crate) enum MacSessionEvent {
         files_failed: usize,
         bytes: u64,
         formatted_bytes: String,
+        summary_text: String,
         is_text: bool,
         saved_to: Option<String>,
         placed: Vec<String>,
@@ -469,6 +470,14 @@ async fn run_prepared_send(
                 files_failed: report.files_failed,
                 bytes: report.bytes,
                 formatted_bytes: bundle.format_bytes(report.bytes),
+                summary_text: bundle.format_transfer_done_summary(
+                    report.files_ok,
+                    report.files_failed,
+                    report.bytes,
+                    is_text,
+                    true,
+                    None,
+                ),
                 is_text,
                 saved_to: None,
                 placed: Vec::new(),
@@ -589,6 +598,14 @@ pub(crate) fn start_receive(
                                 files_failed: report.files_failed,
                                 bytes: report.bytes,
                                 formatted_bytes: task_bundle.format_bytes(report.bytes),
+                                summary_text: task_bundle.format_transfer_done_summary(
+                                    report.files_ok,
+                                    report.files_failed,
+                                    report.bytes,
+                                    true,
+                                    false,
+                                    None,
+                                ),
                                 is_text: true,
                                 saved_to: None,
                                 placed: Vec::new(),
@@ -642,6 +659,11 @@ pub(crate) fn start_receive(
                         .await
                     {
                         Ok(report) => {
+                            let dest_str = dest.to_string_lossy().into_owned();
+                            let folder_label = dest
+                                .file_name()
+                                .map(|n| n.to_string_lossy().into_owned())
+                                .unwrap_or_else(|| dest_str.clone());
                             let placed: Vec<String> = report
                                 .placed
                                 .iter()
@@ -652,8 +674,16 @@ pub(crate) fn start_receive(
                                 files_failed: report.files_failed,
                                 bytes: report.bytes,
                                 formatted_bytes: task_bundle.format_bytes(report.bytes),
+                                summary_text: task_bundle.format_transfer_done_summary(
+                                    report.files_ok,
+                                    report.files_failed,
+                                    report.bytes,
+                                    false,
+                                    false,
+                                    Some(&folder_label),
+                                ),
                                 is_text: false,
-                                saved_to: Some(dest.to_string_lossy().into_owned()),
+                                saved_to: Some(dest_str),
                                 placed,
                                 received_text: None,
                                 sanitized_text: None,

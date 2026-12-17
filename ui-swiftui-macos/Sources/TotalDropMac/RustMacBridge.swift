@@ -24,12 +24,23 @@ public struct RustUIBundle: Codable, Equatable, Sendable {
     public let locale: String
     public let isRtl: Bool
     public let isDraft: Bool
+    public let maxTextBytes: UInt64?
+    public let textTooLongMessage: String?
     public let strings: [String: String]
 
-    public init(locale: String, isRtl: Bool, isDraft: Bool, strings: [String: String]) {
+    public init(
+        locale: String,
+        isRtl: Bool,
+        isDraft: Bool,
+        maxTextBytes: UInt64? = nil,
+        textTooLongMessage: String? = nil,
+        strings: [String: String]
+    ) {
         self.locale = locale
         self.isRtl = isRtl
         self.isDraft = isDraft
+        self.maxTextBytes = maxTextBytes
+        self.textTooLongMessage = textTooLongMessage
         self.strings = strings
     }
 
@@ -240,6 +251,7 @@ public enum RustSessionEvent: Equatable, Sendable {
         filesFailed: Int,
         bytes: UInt64,
         formattedBytes: String,
+        summaryText: String,
         isText: Bool,
         savedTo: String?,
         placed: [String],
@@ -286,6 +298,7 @@ private struct RawSessionEventEnvelope: Decodable {
     let filesFailed: Int?
     let bytes: UInt64?
     let formattedBytes: String?
+    let summaryText: String?
     let savedTo: String?
     let placed: [String]?
     let receivedText: String?
@@ -330,6 +343,7 @@ private struct RawSessionEventEnvelope: Decodable {
         case filesFailed = "files_failed"
         case bytes
         case formattedBytes = "formatted_bytes"
+        case summaryText = "summary_text"
         case savedTo = "saved_to"
         case placed
         case receivedText = "received_text"
@@ -428,6 +442,7 @@ private struct RawSessionEventEnvelope: Decodable {
             let vFilesFailed: Int = filesFailed ?? 0
             let vBytes: UInt64 = bytes ?? 0
             let vFormattedBytes: String = formattedBytes ?? ""
+            let vSummaryText: String = summaryText ?? ""
             let vIsText: Bool = isText ?? false
             let vPlaced: [String] = placed ?? []
             let vTextShortened: Bool = textShortened ?? false
@@ -437,6 +452,7 @@ private struct RawSessionEventEnvelope: Decodable {
                 filesFailed: vFilesFailed,
                 bytes: vBytes,
                 formattedBytes: vFormattedBytes,
+                summaryText: vSummaryText,
                 isText: vIsText,
                 savedTo: savedTo,
                 placed: vPlaced,
