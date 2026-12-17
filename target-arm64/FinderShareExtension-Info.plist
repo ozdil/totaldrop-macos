@@ -7,7 +7,7 @@
   <key>CFBundleDisplayName</key>
   <string>Send with TotalDrop</string>
   <key>CFBundleExecutable</key>
-  <string>libFinderShareExtension.dylib</string>
+  <string>FinderShareExtension</string>
   <key>CFBundleIdentifier</key>
   <string>app.totaldrop.mac.FinderShareExtension</string>
   <key>CFBundleInfoDictionaryVersion</key>

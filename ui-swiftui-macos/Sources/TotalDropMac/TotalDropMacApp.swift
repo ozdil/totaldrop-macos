@@ -35,6 +35,7 @@ public enum MacTransferPhase: Equatable, Sendable {
         moreNamesLine: String?,
         hasHiddenControls: Bool
     )
+    case declining
     case transferring(
         doneBytes: UInt64,
         totalBytes: UInt64,
@@ -45,6 +46,7 @@ public enum MacTransferPhase: Equatable, Sendable {
     )
     case completed(
         summaryText: String,
+        filesFailed: Int,
         savedFolder: URL?,
         receivedText: String?,
         sanitizedText: String?,
@@ -57,7 +59,7 @@ public enum MacTransferPhase: Equatable, Sendable {
         switch self {
         case .idle, .completed, .failed:
             return false
-        case .preparing, .waitingForReceiver, .connecting, .offerPending, .transferring:
+        case .preparing, .waitingForReceiver, .connecting, .offerPending, .declining, .transferring:
             return true
         }
     }
@@ -66,13 +68,63 @@ public enum MacTransferPhase: Equatable, Sendable {
         switch self {
         case .idle, .failed:
             return "idle"
-        case .completed(_, _, let receivedText, _, _, _):
+        case .completed(_, _, _, let receivedText, _, _, _):
             return receivedText == nil ? "idle" : "showing_received_text"
         case .offerPending:
             return "offer_pending"
-        case .preparing, .waitingForReceiver, .connecting, .transferring:
+        case .preparing, .waitingForReceiver, .connecting, .declining, .transferring:
             return "transfer_running"
         }
+    }
+}
+
+/// Retains macOS security-scoped file access obtained from `.fileImporter` across
+/// Rust validation and transfer execution, releasing bookmarks on removal or deinit.
+final class SecurityScopeTracker: @unchecked Sendable {
+    private let lock = NSLock()
+    private var activeByPath: [String: URL] = [:]
+
+    func acquire(_ url: URL) {
+        let key = url.standardizedFileURL.path
+        lock.withLock {
+            if activeByPath[key] != nil {
+                return
+            }
+            if url.startAccessingSecurityScopedResource() {
+                activeByPath[key] = url
+            }
+        }
+    }
+
+    func retainOnly(paths: Set<String>) {
+        let toRelease: [URL] = lock.withLock {
+            var removed: [URL] = []
+            for (key, url) in activeByPath where !paths.contains(key) {
+                removed.append(url)
+            }
+            for url in removed {
+                activeByPath.removeValue(forKey: url.standardizedFileURL.path)
+            }
+            return removed
+        }
+        for url in toRelease {
+            url.stopAccessingSecurityScopedResource()
+        }
+    }
+
+    func releaseAll() {
+        let all: [URL] = lock.withLock {
+            let values = Array(activeByPath.values)
+            activeByPath.removeAll()
+            return values
+        }
+        for url in all {
+            url.stopAccessingSecurityScopedResource()
+        }
+    }
+
+    deinit {
+        releaseAll()
     }
 }
 
@@ -107,6 +159,10 @@ final class MacSleepAssertion {
 @Observable
 @MainActor
 public final class MacAppModel {
+    public static let defaultRendezvousServer = "wss://rendezvous.totaldrop.app"
+    public static let defaultRelayServer = "wss://relay.totaldrop.app/v0/relay"
+    public static let defaultStunServer = "stun.cloudflare.com:3478"
+
     public var selectedTab: MacTab = .send
     public var selectedFiles: [URL] = []
     public var textPayload: String = ""
@@ -117,9 +173,9 @@ public final class MacAppModel {
     public var transientBanner: String?
 
     // Network and privacy settings (persisted in macOS UserDefaults).
-    public var rendezvousServer: String = "wss://rendezvous.totaldrop.app"
-    public var relayServer: String = "wss://relay.totaldrop.app"
-    public var stunServer: String = "stun.cloudflare.com:3478"
+    public var rendezvousServer: String = MacAppModel.defaultRendezvousServer
+    public var relayServer: String = MacAppModel.defaultRelayServer
+    public var stunServer: String = MacAppModel.defaultStunServer
     public var privacyMode: Bool = false
     public var destinationFolder: URL
 
@@ -133,6 +189,7 @@ public final class MacAppModel {
     private let numericLocale: String?
     private let stopNoticeGraceDuration: Duration
     private let sleepAssertion = MacSleepAssertion()
+    private let securityScopes = SecurityScopeTracker()
     private var activeSessionHandle: UInt64?
     private var pollingTask: Task<Void, Never>?
     private var pendingTeardownTasks: [Task<Void, Never>] = []
@@ -234,9 +291,25 @@ public final class MacAppModel {
         return res.displayCode
     }
 
-    /// Validates Finder or drag-and-drop `file://` URLs strictly through Rust
-    /// (APFS NFD-to-NFC normalization, `validate_path`, case-collision check).
-    public func addSharedFileURLs(_ urls: [URL], verifyOnDisk: Bool = false) {
+    /// Validates Finder, `.fileImporter`, or drag-and-drop `file://` URLs strictly
+    /// through Rust (APFS NFD-to-NFC normalization, `validate_path`, case-collision check).
+    /// When `securityScoped` is `true`, acquires security-scoped access before asking
+    /// Rust to inspect disk paths and retains access only for accepted files.
+    public func addSharedFileURLs(
+        _ urls: [URL],
+        verifyOnDisk: Bool = false,
+        securityScoped: Bool = false
+    ) {
+        if securityScoped {
+            for url in urls {
+                securityScopes.acquire(url)
+            }
+        }
+        defer {
+            let keptPaths = Set(selectedFiles.map { $0.standardizedFileURL.path })
+            securityScopes.retainOnly(paths: keptPaths)
+        }
+
         let existingURLStrings = selectedFiles.map(\.absoluteString)
         let incomingStrings = urls.map(\.absoluteString)
         let combined = existingURLStrings + incomingStrings
@@ -262,6 +335,19 @@ public final class MacAppModel {
         selectedTab = .send
         sendTextMode = false
         transientBanner = batch.notice
+    }
+
+    /// Removes one selected file and releases its security-scoped access if held.
+    public func removeSelectedFile(_ url: URL) {
+        selectedFiles.removeAll { $0 == url }
+        let keptPaths = Set(selectedFiles.map { $0.standardizedFileURL.path })
+        securityScopes.retainOnly(paths: keptPaths)
+    }
+
+    /// Clears all selected files and releases every retained security-scoped grant.
+    public func clearSelectedFiles() {
+        selectedFiles.removeAll()
+        securityScopes.releaseAll()
     }
 
     /// Sanitizes an untrusted filename through Rust for safe UI rendering.
@@ -334,25 +420,41 @@ public final class MacAppModel {
         startPolling(handle: handle)
     }
 
-    /// Accepts the currently displayed incoming offer through Rust.
+    /// Accepts the currently displayed incoming offer through Rust (single-use:
+    /// immediately exits `.offerPending` so a second tap cannot cancel the transfer).
     public func acceptPendingOffer() {
-        guard let handle = activeSessionHandle else { return }
+        guard case .offerPending(_, _, let totalBytes, _, _, _, _, _, _, _, _) = phase,
+              let handle = activeSessionHandle
+        else {
+            return
+        }
         if !activeOfferIsText {
             try? FileManager.default.createDirectory(at: destinationFolder, withIntermediateDirectories: true)
         }
         let destPath: String? = activeOfferIsText ? nil : destinationFolder.path
         let rc = bridge.acceptOffer(handle: handle, destDir: destPath)
-        if rc != 0 {
+        if rc == 0 {
+            phase = .transferring(
+                doneBytes: 0,
+                totalBytes: totalBytes,
+                percent: 0,
+                fractionText: "",
+                menuBarLabel: t("receiveReceiving", fallback: "Receiving"),
+                words: activeVerificationWords
+            )
+        } else {
             let headline = t("errorOther", fallback: "Something went wrong")
             finishSession(with: .failed(headline: headline, cause: nil, technicalDetail: "acceptOffer returned \(rc)"))
         }
     }
 
-    /// Declines the currently displayed incoming offer through Rust.
+    /// Declines the currently displayed incoming offer through Rust (single-use).
     public func declinePendingOffer() {
-        guard let handle = activeSessionHandle else { return }
+        guard case .offerPending = phase, let handle = activeSessionHandle else { return }
         let rc = bridge.declineOffer(handle: handle)
-        if rc != 0 {
+        if rc == 0 {
+            phase = .declining
+        } else {
             stopActiveTransfer()
         }
     }
@@ -473,7 +575,7 @@ public final class MacAppModel {
             )
         case .done(
             let filesOk,
-            _,
+            let filesFailed,
             _,
             let formattedBytes,
             let isText,
@@ -484,18 +586,31 @@ public final class MacAppModel {
             let textShortened,
             let textHadHiddenControls
         ):
+            if (isText && filesFailed > 0) || (!isText && filesOk == 0 && filesFailed > 0) {
+                finishSession(
+                    with: .failed(
+                        headline: t("errorOther", fallback: "Something went wrong"),
+                        cause: nil,
+                        technicalDetail: "\(filesFailed) item(s) failed verification."
+                    )
+                )
+                return
+            }
             let folderURL = savedTo.map { URL(fileURLWithPath: $0, isDirectory: true) }
             let summary: String
             if isText {
                 summary = selectedTab == .send
                     ? t("sendTextDone", fallback: "The text arrived intact.")
                     : t("receiveTextDone", fallback: "Text received and verified")
+            } else if filesFailed > 0 {
+                summary = "\(filesOk) verified · \(filesFailed) failed · \(formattedBytes)"
             } else {
                 summary = "\(filesOk) file(s) · \(formattedBytes)"
             }
             finishSession(
                 with: .completed(
                     summaryText: summary,
+                    filesFailed: filesFailed,
                     savedFolder: folderURL,
                     receivedText: receivedText,
                     sanitizedText: sanitizedText,
@@ -522,6 +637,8 @@ public final class MacAppModel {
             return t("receiveConnecting", fallback: "Connecting securely…")
         case .offerPending(_, _, _, _, _, let headline, _, _, _, _, _):
             return headline
+        case .declining:
+            return t("cancel", fallback: "Declining…")
         case .transferring(_, _, _, _, let label, _):
             return label
         }
@@ -720,9 +837,9 @@ struct MacSettingsView: View {
                 TextField(model.t("settingsServer", fallback: "Rendezvous server"), text: $model.rendezvousServer)
                 TextField("Relay", text: $model.relayServer)
                 Button(model.t("settingsServerReset", fallback: "Use the default")) {
-                    model.rendezvousServer = "wss://rendezvous.totaldrop.app"
-                    model.relayServer = "wss://relay.totaldrop.app"
-                    model.stunServer = "stun.cloudflare.com:3478"
+                    model.rendezvousServer = MacAppModel.defaultRendezvousServer
+                    model.relayServer = MacAppModel.defaultRelayServer
+                    model.stunServer = MacAppModel.defaultStunServer
                 }
             }
             Section(model.t("settingsPrivacy", fallback: "Privacy")) {

@@ -5,10 +5,11 @@
 /*
  * Fail-closed link-only stubs compiled strictly during GitHub CodeQL Swift
  * Default Setup (`autobuild`), where `swift build` runs without a pre-built
- * Rust `libtotaldrop_macos_ffi.a`. Normal CI and release builds never define
- * `TOTALDROP_CODEQL_LINK_STUBS`, so missing Rust FFI symbols fail at link time,
- * and defining both stubs and `libtotaldrop_macos_ffi.a` fails with duplicate
- * symbol errors.
+ * Rust `libtotaldrop_macos_ffi.a`. Packaging scripts (`target-{arm64,x86_64}/build.sh`)
+ * refuse to run when any stub-enabling env var is set, `Package.swift` disables
+ * stubs whenever a Rust archive exists or `TOTALDROP_FORBID_CODEQL_LINK_STUBS=1`
+ * is set, and packaging links `libtotaldrop_macos_ffi.a` via `-force_load` so
+ * stubs can never silently shadow real Rust FFI symbols in a shipped binary.
  */
 #include <stdlib.h>
 #include "totaldrop_macos_ffi.h"
@@ -114,12 +115,14 @@ uint64_t totaldrop_mac_session_start_send_files(
 }
 
 uint64_t totaldrop_mac_session_start_send_text(
-    const char *text,
+    const char *text_utf8,
+    uint64_t text_len,
     const char *config_json,
     const char *preferred_langs_json,
     const char *numeric_locale
 ) {
-    (void)text;
+    (void)text_utf8;
+    (void)text_len;
     (void)config_json;
     (void)preferred_langs_json;
     (void)numeric_locale;

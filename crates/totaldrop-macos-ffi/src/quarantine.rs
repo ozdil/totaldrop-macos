@@ -10,6 +10,7 @@
 //! Developer ID installations.
 
 use std::io;
+#[cfg(test)]
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -34,6 +35,7 @@ fn now_unix_secs() -> u64 {
 
 /// Recursively collects every non-symlink file and directory under `roots`,
 /// never following symbolic links.
+#[cfg(test)]
 pub(crate) fn collect_non_symlink_targets(roots: &[PathBuf]) -> io::Result<Vec<PathBuf>> {
     let mut targets = Vec::new();
     let mut stack: Vec<PathBuf> = roots.iter().rev().cloned().collect();
@@ -68,7 +70,6 @@ mod macos_xattr {
     use std::path::Path;
 
     const XATTR_NOFOLLOW: c_int = 0x0001;
-    const ENOTSUP_MACOS: i32 = 45;
     const ENOATTR_MACOS: i32 = 93;
     const MAX_XATTR_READ_BYTES: usize = 65_536;
     const QUARANTINE_ATTR: &CStr = c"com.apple.quarantine";
@@ -120,12 +121,9 @@ mod macos_xattr {
         if rc == 0 {
             return Ok(());
         }
-        let err = io::Error::last_os_error();
-        if err.raw_os_error() == Some(ENOTSUP_MACOS) {
-            // Filesystems without xattr support cannot store extended attributes.
-            return Ok(());
-        }
-        Err(err)
+        // Fail closed on every error (including `ENOTSUP` on volumes without
+        // xattr support) so an untagged file is never published to its final path.
+        Err(io::Error::last_os_error())
     }
 
     pub(super) fn read_quarantine_xattr(path: &Path) -> io::Result<Option<String>> {
@@ -184,22 +182,38 @@ mod macos_xattr {
     }
 }
 
-/// Applies `com.apple.quarantine` to every placed file and directory (recursively,
-/// without following symlinks) on macOS. Returns the number of visited items.
-pub(crate) fn apply_quarantine_to_placed(placed: &[PathBuf]) -> io::Result<usize> {
-    let targets = collect_non_symlink_targets(placed)?;
+/// Applies `com.apple.quarantine` to a single staged file or newly created
+/// destination directory *before* placement, refusing symbolic links and
+/// failing closed on any extended-attribute write failure (including `ENOTSUP`).
+pub(crate) fn apply_quarantine_to_path(path: &std::path::Path) -> io::Result<()> {
+    let meta = std::fs::symlink_metadata(path)?;
+    if meta.file_type().is_symlink() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "refusing to quarantine symbolic link",
+        ));
+    }
     let value = format_quarantine_value(now_unix_secs());
 
     #[cfg(target_os = "macos")]
     {
-        for target in &targets {
-            macos_xattr::set_quarantine_xattr(target, value.as_bytes())?;
-        }
+        macos_xattr::set_quarantine_xattr(path, value.as_bytes())?;
     }
 
     #[cfg(not(target_os = "macos"))]
     let _ = &value;
 
+    Ok(())
+}
+
+/// Applies `com.apple.quarantine` to every placed file and directory (recursively,
+/// without following symlinks) on macOS. Returns the number of visited items.
+#[cfg(test)]
+pub(crate) fn apply_quarantine_to_placed(placed: &[PathBuf]) -> io::Result<usize> {
+    let targets = collect_non_symlink_targets(placed)?;
+    for target in &targets {
+        apply_quarantine_to_path(target)?;
+    }
     Ok(targets.len())
 }
 

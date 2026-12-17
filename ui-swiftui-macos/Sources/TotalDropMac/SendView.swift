@@ -30,8 +30,8 @@ public struct SendView: View {
                     waitingCard(code: code, universalLink: universalLink, shareMessage: shareMessage)
                 case .transferring(_, _, let percent, let fractionText, _, let words):
                     transferringCard(percent: percent, fractionText: fractionText, words: words)
-                case .completed(let summaryText, _, _, _, _, _):
-                    completedCard(summaryText: summaryText)
+                case .completed(let summaryText, let filesFailed, _, _, _, _, _):
+                    completedCard(summaryText: summaryText, filesFailed: filesFailed)
                 case .failed(let headline, let cause, let detail):
                     failedCard(headline: headline, cause: cause, detail: detail)
                 default:
@@ -52,7 +52,7 @@ public struct SendView: View {
             allowsMultipleSelection: true
         ) { result in
             if case .success(let urls) = result {
-                model.addSharedFileURLs(urls, verifyOnDisk: true)
+                model.addSharedFileURLs(urls, verifyOnDisk: true, securityScoped: true)
             }
         }
     }
@@ -184,7 +184,7 @@ public struct SendView: View {
                         .truncationMode(.middle)
                     Spacer()
                     Button(role: .destructive) {
-                        model.selectedFiles.removeAll { $0 == url }
+                        model.removeSelectedFile(url)
                     } label: {
                         Image(systemName: "xmark.circle.fill")
                             .foregroundStyle(.secondary)
@@ -298,15 +298,20 @@ public struct SendView: View {
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
     }
 
-    private func completedCard(summaryText: String) -> some View {
+    private func completedCard(summaryText: String, filesFailed: Int) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            Label(model.t("sendDone", fallback: "Sent and verified"), systemImage: "checkmark.seal.fill")
-                .font(.title3.weight(.semibold))
-                .foregroundStyle(.green)
+            Label(
+                filesFailed > 0
+                    ? model.t("errorOther", fallback: "Completed with errors")
+                    : model.t("sendDone", fallback: "Sent and verified"),
+                systemImage: filesFailed > 0 ? "exclamationmark.triangle.fill" : "checkmark.seal.fill"
+            )
+            .font(.title3.weight(.semibold))
+            .foregroundStyle(filesFailed > 0 ? .orange : .green)
             Text(summaryText)
                 .foregroundStyle(.secondary)
             Button(model.t("done", fallback: "Done")) {
-                model.selectedFiles.removeAll()
+                model.clearSelectedFiles()
                 model.textPayload = ""
                 model.resetCompletedOrFailed()
             }

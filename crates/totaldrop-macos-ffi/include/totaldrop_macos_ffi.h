@@ -122,11 +122,13 @@ uint64_t totaldrop_mac_session_start_send_files(
 
 /**
  * Starts an asynchronous inline text send session on the background Tokio
- * runtime.
+ * runtime using an explicit UTF-8 byte length so embedded NUL bytes are
+ * preserved rather than truncated.
  * Returns a non-zero monotonic session handle, or `0` on invalid input.
  */
 uint64_t totaldrop_mac_session_start_send_text(
-    const char *text,
+    const char *text_utf8,
+    uint64_t text_len,
     const char *config_json,
     const char *preferred_langs_json,
     const char *numeric_locale

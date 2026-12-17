@@ -5,14 +5,16 @@
 //! and NDJSON event stream engine for `totaldrop-macos-ffi`.
 
 use std::collections::{HashMap, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
-use totaldrop_core::{Error as CoreError, Event, PreparedSend, TEXT_FILE, check_destination};
+use totaldrop_core::{
+    Error as CoreError, Event, PrePublishHook, PreparedSend, TEXT_FILE, check_destination,
+};
 use totaldrop_macos_bridge::{
     MacLocalizationBundle, MacOfferPreview, MacStopHandle, MacTransferConfig, build_share_payload,
     connect_macos_receive, describe_core_error, format_transfer_progress, prepare_macos_file_send,
@@ -20,12 +22,21 @@ use totaldrop_macos_bridge::{
 
 use crate::{FFI_ERR_INVALID_ARG, FFI_ERR_INVALID_HANDLE, FFI_ERR_INVALID_STATE, FFI_OK};
 
-/// Maximum queued events per session before oldest progress ticks are coalesced.
+/// Maximum queued events per session before progress ticks are evicted or
+/// non-progress overflow ends the session with a terminal failure.
 const MAX_QUEUED_EVENTS: usize = 256;
 
 /// Bounded grace period matching `totaldrop-core`'s `STOP_NOTICE` so an aborted
 /// session can flush its encrypted `Control::Cancel` notice before hard abort.
 const STOP_NOTICE_GRACE: Duration = Duration::from_secs(2);
+
+/// Acquires `mutex`, recovering the inner value if a prior panic poisoned it so
+/// transfer event polling and cleanup never silently stall.
+fn lock_recover<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 
 /// Static 2-thread Tokio runtime driving all async network, QUIC, crypto, and
 /// disk I/O off the SwiftUI `@MainActor` thread (ADR 0009).
@@ -74,6 +85,12 @@ impl FfiTransferConfig {
 enum OfferDecision {
     Accept { dest_dir: Option<PathBuf> },
     Decline,
+}
+
+#[derive(Debug)]
+enum OfferWaitOutcome {
+    Decision(Option<OfferDecision>),
+    PeerClosed(CoreError),
 }
 
 /// NDJSON event emitted by `totaldrop_mac_session_poll_events_ndjson`.
@@ -159,11 +176,41 @@ impl MacSessionEvent {
             technical_detail: alert.technical_detail,
         }
     }
+
+    fn text_verification_failed(is_sender: bool, bundle: &MacLocalizationBundle) -> Self {
+        let detail = if is_sender {
+            "receiver rejected text integrity verification"
+        } else {
+            "received text failed BLAKE3 or UTF-8 verification"
+        };
+        Self::Failed {
+            headline_key: "errorOther".to_owned(),
+            headline: bundle.text("errorOther"),
+            cause: None,
+            technical_detail: detail.to_owned(),
+        }
+    }
+
+    fn queue_overflow_failed() -> Self {
+        Self::Failed {
+            headline_key: "errorOther".to_owned(),
+            headline: "Transfer stopped because the event queue overflowed.".to_owned(),
+            cause: None,
+            technical_detail: format!(
+                "session event queue exceeded {MAX_QUEUED_EVENTS} non-progress events without polling"
+            ),
+        }
+    }
+}
+
+struct EventQueue {
+    items: VecDeque<MacSessionEvent>,
+    overflowed: bool,
 }
 
 struct SessionEntry {
     stop: MacStopHandle,
-    events: Mutex<VecDeque<MacSessionEvent>>,
+    events: Mutex<EventQueue>,
     pending_decision: Mutex<Option<oneshot::Sender<OfferDecision>>>,
     pending_is_text: Mutex<Option<bool>>,
     task: Mutex<Option<tokio::task::JoinHandle<()>>>,
@@ -173,7 +220,10 @@ impl SessionEntry {
     fn new() -> Arc<Self> {
         Arc::new(Self {
             stop: MacStopHandle::new(),
-            events: Mutex::new(VecDeque::new()),
+            events: Mutex::new(EventQueue {
+                items: VecDeque::new(),
+                overflowed: false,
+            }),
             pending_decision: Mutex::new(None),
             pending_is_text: Mutex::new(None),
             task: Mutex::new(None),
@@ -181,23 +231,59 @@ impl SessionEntry {
     }
 
     fn push_event(&self, event: MacSessionEvent) {
-        if let Ok(mut queue) = self.events.lock() {
+        let mut overflow_triggered = false;
+        {
+            let mut queue = lock_recover(&self.events);
+            if queue.overflowed {
+                return;
+            }
             // Coalesce consecutive progress events so polling never falls behind on large streams.
             if matches!(event, MacSessionEvent::Progress { .. })
-                && matches!(queue.back(), Some(MacSessionEvent::Progress { .. }))
+                && matches!(queue.items.back(), Some(MacSessionEvent::Progress { .. }))
             {
-                let _ = queue.pop_back();
-            } else if queue.len() >= MAX_QUEUED_EVENTS {
-                let _ = queue.pop_front();
+                let _ = queue.items.pop_back();
+                queue.items.push_back(event);
+                return;
             }
-            queue.push_back(event);
+            if queue.items.len() >= MAX_QUEUED_EVENTS {
+                if let Some(pos) = queue
+                    .items
+                    .iter()
+                    .position(|ev| matches!(ev, MacSessionEvent::Progress { .. }))
+                {
+                    let _ = queue.items.remove(pos);
+                    queue.items.push_back(event);
+                } else if matches!(event, MacSessionEvent::Progress { .. }) {
+                    // Never evict non-progress lifecycle events to make room for progress ticks.
+                } else {
+                    // Non-progress queue capacity exceeded: fail closed and end the session
+                    // instead of silently dropping lifecycle events like `offer_ready`.
+                    queue.overflowed = true;
+                    queue.items.clear();
+                    queue
+                        .items
+                        .push_back(MacSessionEvent::queue_overflow_failed());
+                    overflow_triggered = true;
+                }
+                if !overflow_triggered {
+                    return;
+                }
+            } else {
+                queue.items.push_back(event);
+                return;
+            }
+        }
+
+        if overflow_triggered {
+            self.stop.cancel();
+            self.clear_pending_decision();
         }
     }
 
     fn drain_ndjson(&self) -> String {
-        let drained: Vec<MacSessionEvent> = match self.events.lock() {
-            Ok(mut queue) => queue.drain(..).collect(),
-            Err(_) => return String::new(),
+        let drained: Vec<MacSessionEvent> = {
+            let mut queue = lock_recover(&self.events);
+            queue.items.drain(..).collect()
         };
         if drained.is_empty() {
             return String::new();
@@ -213,40 +299,25 @@ impl SessionEntry {
     }
 
     fn set_pending_decision(&self, tx: oneshot::Sender<OfferDecision>, is_text: bool) {
-        if let Ok(mut slot) = self.pending_is_text.lock() {
-            *slot = Some(is_text);
-        }
-        if let Ok(mut slot) = self.pending_decision.lock() {
-            *slot = Some(tx);
-        }
+        *lock_recover(&self.pending_is_text) = Some(is_text);
+        *lock_recover(&self.pending_decision) = Some(tx);
     }
 
     fn clear_pending_decision(&self) {
-        if let Ok(mut slot) = self.pending_decision.lock() {
-            *slot = None;
-        }
-        if let Ok(mut slot) = self.pending_is_text.lock() {
-            *slot = None;
-        }
+        *lock_recover(&self.pending_decision) = None;
+        *lock_recover(&self.pending_is_text) = None;
     }
 
     fn take_pending_decision(&self) -> Option<(oneshot::Sender<OfferDecision>, bool)> {
-        let tx = self.pending_decision.lock().ok()?.take()?;
-        let is_text = self
-            .pending_is_text
-            .lock()
-            .ok()
-            .and_then(|mut s| s.take())
-            .unwrap_or(false);
+        let tx = lock_recover(&self.pending_decision).take()?;
+        let is_text = lock_recover(&self.pending_is_text).take().unwrap_or(false);
         Some((tx, is_text))
     }
 }
 
 fn register_session(entry: Arc<SessionEntry>) -> u64 {
     let id = NEXT_SESSION_ID.fetch_add(1, Ordering::Relaxed);
-    if let Ok(mut map) = SESSIONS.lock() {
-        map.insert(id, entry);
-    }
+    lock_recover(&SESSIONS).insert(id, entry);
     id
 }
 
@@ -254,7 +325,7 @@ fn lookup_session(handle: u64) -> Option<Arc<SessionEntry>> {
     if handle == 0 {
         return None;
     }
-    SESSIONS.lock().ok()?.get(&handle).cloned()
+    lock_recover(&SESSIONS).get(&handle).cloned()
 }
 
 fn join_words_ltr(words: &[String]) -> String {
@@ -318,9 +389,7 @@ pub(crate) fn start_send_files(
         run_prepared_send(prepared, false, task_entry, task_bundle).await;
     });
 
-    if let Ok(mut slot) = entry.task.lock() {
-        *slot = Some(join);
-    }
+    *lock_recover(&entry.task) = Some(join);
     handle
 }
 
@@ -360,9 +429,7 @@ pub(crate) fn start_send_text(
         run_prepared_send(prepared, true, task_entry, task_bundle).await;
     });
 
-    if let Ok(mut slot) = entry.task.lock() {
-        *slot = Some(join);
-    }
+    *lock_recover(&entry.task) = Some(join);
     handle
 }
 
@@ -393,6 +460,10 @@ async fn run_prepared_send(
     let stop_clone = entry.stop.as_core_stop().clone();
     match prepared.run_with(cb, stop_clone).await {
         Ok(report) => {
+            if is_text && (report.files_failed > 0 || report.files_ok == 0) {
+                entry.push_event(MacSessionEvent::text_verification_failed(true, &bundle));
+                return;
+            }
             entry.push_event(MacSessionEvent::Done {
                 files_ok: report.files_ok,
                 files_failed: report.files_failed,
@@ -457,12 +528,22 @@ pub(crate) fn start_receive(
             joined_words_ltr,
         });
 
-        let decision = tokio::select! {
+        let wait_outcome = tokio::select! {
             biased;
-            res = rx => res.ok(),
-            () = task_entry.stop.as_core_stop().stopped() => None,
+            res = rx => OfferWaitOutcome::Decision(res.ok()),
+            () = task_entry.stop.as_core_stop().stopped() => OfferWaitOutcome::Decision(None),
+            err = offer.closed() => OfferWaitOutcome::PeerClosed(err),
         };
         task_entry.clear_pending_decision();
+
+        let decision = match wait_outcome {
+            OfferWaitOutcome::Decision(d) => d,
+            OfferWaitOutcome::PeerClosed(err) => {
+                drop(offer);
+                task_entry.push_event(MacSessionEvent::from_core_error(&err, false, &task_bundle));
+                return;
+            }
+        };
 
         match decision {
             None => {
@@ -488,10 +569,21 @@ pub(crate) fn start_receive(
                 if is_text {
                     match offer.accept_text_with(task_entry.stop.as_core_stop()).await {
                         Ok(report) => {
-                            let raw_text = report.text.clone();
-                            let sanitized = raw_text
-                                .as_deref()
-                                .map(|txt| task_bundle.sanitize_received_text(txt));
+                            let Some(raw_text) = report.text.clone() else {
+                                task_entry.push_event(MacSessionEvent::text_verification_failed(
+                                    false,
+                                    &task_bundle,
+                                ));
+                                return;
+                            };
+                            if report.files_failed > 0 {
+                                task_entry.push_event(MacSessionEvent::text_verification_failed(
+                                    false,
+                                    &task_bundle,
+                                ));
+                                return;
+                            }
+                            let sanitized = task_bundle.sanitize_received_text(&raw_text);
                             task_entry.push_event(MacSessionEvent::Done {
                                 files_ok: report.files_ok,
                                 files_failed: report.files_failed,
@@ -500,12 +592,10 @@ pub(crate) fn start_receive(
                                 is_text: true,
                                 saved_to: None,
                                 placed: Vec::new(),
-                                received_text: raw_text,
-                                sanitized_text: sanitized.as_ref().map(|s| s.display_text.clone()),
-                                text_shortened: sanitized.as_ref().is_some_and(|s| s.shortened),
-                                text_had_hidden_controls: sanitized
-                                    .as_ref()
-                                    .is_some_and(|s| s.had_hidden_controls),
+                                received_text: Some(raw_text),
+                                sanitized_text: Some(sanitized.display_text),
+                                text_shortened: sanitized.shortened,
+                                text_had_hidden_controls: sanitized.had_hidden_controls,
                             });
                         }
                         Err(err) => {
@@ -536,21 +626,22 @@ pub(crate) fn start_receive(
                         return;
                     }
                     let cb = make_event_callback(Arc::clone(&task_entry), Arc::clone(&task_bundle));
+                    // Enforce macOS Gatekeeper quarantine (`com.apple.quarantine`) on every
+                    // created directory and every staged `.part` file *before* atomic placement
+                    // so neither Stop nor a concurrent no-clobber rename can ever expose an
+                    // untagged received file at its final path.
+                    let pre_publish: PrePublishHook =
+                        Arc::new(|path: &Path| crate::quarantine::apply_quarantine_to_path(path));
                     match offer
-                        .accept_with(&dest, cb, task_entry.stop.as_core_stop())
+                        .accept_with_hook(
+                            &dest,
+                            cb,
+                            task_entry.stop.as_core_stop(),
+                            Some(pre_publish),
+                        )
                         .await
                     {
                         Ok(report) => {
-                            if let Err(q_err) =
-                                crate::quarantine::apply_quarantine_to_placed(&report.placed)
-                            {
-                                task_entry.push_event(MacSessionEvent::from_core_error(
-                                    &CoreError::Io(q_err),
-                                    false,
-                                    &task_bundle,
-                                ));
-                                return;
-                            }
                             let placed: Vec<String> = report
                                 .placed
                                 .iter()
@@ -583,9 +674,7 @@ pub(crate) fn start_receive(
         }
     });
 
-    if let Ok(mut slot) = entry.task.lock() {
-        *slot = Some(join);
-    }
+    *lock_recover(&entry.task) = Some(join);
     handle
 }
 
@@ -593,12 +682,9 @@ pub(crate) fn accept_offer(handle: u64, dest_dir: Option<PathBuf>) -> i32 {
     let Some(entry) = lookup_session(handle) else {
         return FFI_ERR_INVALID_HANDLE;
     };
-    let is_text = entry
-        .pending_is_text
-        .lock()
-        .ok()
-        .and_then(|slot| *slot)
-        .unwrap_or(false);
+    let Some(is_text) = *lock_recover(&entry.pending_is_text) else {
+        return FFI_ERR_INVALID_STATE;
+    };
     if !is_text {
         let Some(ref dir) = dest_dir else {
             return FFI_ERR_INVALID_ARG;
@@ -647,14 +733,13 @@ pub(crate) fn destroy_session(handle: u64) -> i32 {
     if handle == 0 {
         return FFI_ERR_INVALID_HANDLE;
     }
-    let removed = SESSIONS.lock().ok().and_then(|mut map| map.remove(&handle));
+    let removed = lock_recover(&SESSIONS).remove(&handle);
     let Some(entry) = removed else {
         return FFI_ERR_INVALID_HANDLE;
     };
     entry.stop.cancel();
     entry.clear_pending_decision();
-    if let Ok(mut slot) = entry.task.lock()
-        && let Some(mut join) = slot.take()
+    if let Some(mut join) = lock_recover(&entry.task).take()
         && !join.is_finished()
     {
         RUNTIME.spawn(async move {
@@ -667,4 +752,89 @@ pub(crate) fn destroy_session(handle: u64) -> i32 {
         });
     }
     FFI_OK
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing
+    )]
+
+    use super::*;
+
+    fn progress_event(done: u64) -> MacSessionEvent {
+        MacSessionEvent::Progress {
+            done_bytes: done,
+            total_bytes: 1000,
+            percent_value: 10,
+            percent_text: "10%".to_owned(),
+            done_bytes_text: "100 B".to_owned(),
+            total_bytes_text: "1 kB".to_owned(),
+            fraction_text: "100 B / 1 kB".to_owned(),
+            menu_bar_label: "10% · 100 B".to_owned(),
+        }
+    }
+
+    fn waiting_event(n: usize) -> MacSessionEvent {
+        MacSessionEvent::Waiting {
+            headline: format!("waiting-{n}"),
+        }
+    }
+
+    #[test]
+    fn poisoned_events_mutex_recovers_instead_of_dropping_events() {
+        let entry = SessionEntry::new();
+        let entry_clone = Arc::clone(&entry);
+        let _ = std::thread::spawn(move || {
+            let _guard = entry_clone.events.lock().unwrap();
+            panic!("deliberate poison");
+        })
+        .join();
+        assert!(entry.events.is_poisoned());
+
+        entry.push_event(waiting_event(1));
+        let ndjson = entry.drain_ndjson();
+        assert!(ndjson.contains("waiting-1"), "got {ndjson:?}");
+    }
+
+    #[test]
+    fn non_progress_queue_overflow_fails_closed_and_cancels_session() {
+        let entry = SessionEntry::new();
+        for i in 0..MAX_QUEUED_EVENTS {
+            entry.push_event(waiting_event(i));
+        }
+        assert!(!entry.stop.is_cancelled());
+
+        // Pushing another non-progress event past capacity must fail the session
+        // instead of silently evicting an earlier lifecycle event.
+        entry.push_event(waiting_event(MAX_QUEUED_EVENTS));
+        assert!(entry.stop.is_cancelled());
+
+        let ndjson = entry.drain_ndjson();
+        let lines: Vec<&str> = ndjson.lines().collect();
+        assert_eq!(lines.len(), 1);
+        let v: serde_json::Value = serde_json::from_str(lines[0]).unwrap();
+        assert_eq!(v["event"], "failed");
+        assert!(
+            v["technical_detail"]
+                .as_str()
+                .is_some_and(|s| s.contains("exceeded"))
+        );
+    }
+
+    #[test]
+    fn progress_tick_does_not_evict_non_progress_events_at_capacity() {
+        let entry = SessionEntry::new();
+        for i in 0..MAX_QUEUED_EVENTS {
+            entry.push_event(waiting_event(i));
+        }
+        entry.push_event(progress_event(42));
+        assert!(!entry.stop.is_cancelled());
+        let ndjson = entry.drain_ndjson();
+        assert_eq!(ndjson.lines().count(), MAX_QUEUED_EVENTS);
+        assert!(ndjson.contains("waiting-0"));
+    }
 }

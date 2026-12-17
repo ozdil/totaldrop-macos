@@ -189,6 +189,11 @@ const PARALLEL_STREAMS: usize = 4;
 /// Called with `(bytes done, bytes total)` as a transfer moves.
 pub type Progress = Arc<dyn Fn(u64, u64) + Send + Sync>;
 
+/// Optional hook invoked on every newly created destination directory and on
+/// every verified staged `.part` file *before* atomic placement at its final
+/// path. Returning an error aborts publishing without exposing an untagged file.
+pub type PrePublishHook = Arc<dyn Fn(&Path) -> std::io::Result<()> + Send + Sync>;
+
 // ---------------------------------------------------------------------------
 // Sender side
 
@@ -967,7 +972,8 @@ async fn receive_stream(
     total: u64,
     progress: Progress,
     abandoned: Arc<std::sync::atomic::AtomicBool>,
-) -> Result<(u64, bool)> {
+    pre_publish: Option<PrePublishHook>,
+) -> Result<(u64, Option<PathBuf>)> {
     let header = DataHeader::decode(&expect_frame(&mut stream, 1024).await?)?;
     if header.transfer_id != transfer_id || header.first_chunk != 0 {
         return Err(Error::Protocol("bad data stream header"));
@@ -1073,10 +1079,15 @@ async fn receive_stream(
             let placed = {
                 let (parent, name, tmp) = (parent.clone(), name.to_owned(), tmp_path.clone());
                 // Placing cannot be aborted once it runs, so it checks first
-                // whether the receive was given up meanwhile.
+                // whether the receive was given up meanwhile and runs any
+                // pre-publish hook (such as macOS Gatekeeper quarantine) on
+                // the staged `.part` file before publishing it at the final path.
                 tokio::task::spawn_blocking(move || {
                     if abandoned.load(Ordering::SeqCst) {
                         return Err(Error::Stopped);
+                    }
+                    if let Some(hook) = pre_publish {
+                        hook(&tmp).map_err(Error::Io)?;
                     }
                     place_no_clobber(&tmp, &parent, &name)
                 })
@@ -1085,13 +1096,13 @@ async fn receive_stream(
             };
             // Placing moved or linked the file away; whatever is left at
             // the temporary path is removed by the guard.
-            placed?;
+            let actual_path = placed?;
             part.keep = !tmp_path.exists();
-            Ok((index, true))
+            Ok((index, Some(actual_path)))
         }
         Ok(false) => {
             drop(file);
-            Ok((index, false))
+            Ok((index, None))
         }
         Err(e) => {
             drop(file);
@@ -1261,11 +1272,29 @@ async fn read_text(
 /// offered this way is saved as the file it also is.
 pub async fn accept(
     conn: &quinn::Connection,
+    chan: SecureChannel,
+    offer: VerifiedOffer,
+    dest: &Path,
+    progress: Progress,
+    stop: &Stop,
+) -> Result<ReceiveReport> {
+    accept_with_hook(conn, chan, offer, dest, progress, stop, None).await
+}
+
+/// Like [`accept`], invoking `pre_publish` on every newly created destination
+/// directory and every verified staged `.part` file *before* atomic placement.
+///
+/// [`ReceiveReport::placed`] is populated strictly from successful placements
+/// using the actual paths returned by no-clobber placement (never planned names
+/// or failed entries).
+pub async fn accept_with_hook(
+    conn: &quinn::Connection,
     mut chan: SecureChannel,
     offer: VerifiedOffer,
     dest: &Path,
     progress: Progress,
     stop: &Stop,
+    pre_publish: Option<PrePublishHook>,
 ) -> Result<ReceiveReport> {
     let resolved = check_destination(dest)?;
     let dest = resolved.as_path();
@@ -1329,6 +1358,9 @@ pub async fn accept(
                 && make_dir(&path)?
             {
                 created.dirs.push(path.clone());
+                if let Some(hook) = &pre_publish {
+                    hook(&path).map_err(Error::Io)?;
+                }
             }
         }
         if entry.kind == EntryKind::File {
@@ -1358,7 +1390,7 @@ pub async fn accept(
     let claimed = Arc::new(std::sync::Mutex::new(HashSet::new()));
     let done = Arc::new(AtomicU64::new(0));
     let permits = Arc::new(Semaphore::new(PARALLEL_STREAMS));
-    let (result_tx, mut result_rx) = mpsc::channel::<Result<(u64, bool)>>(16);
+    let (result_tx, mut result_rx) = mpsc::channel::<Result<(u64, Option<PathBuf>)>>(16);
 
     // Control messages from the sender (a cancel) arrive on their own task.
     let SecureChannel {
@@ -1375,9 +1407,7 @@ pub async fn accept(
     let mut streams = tokio::task::JoinSet::new();
 
     let mut report = ReceiveReport::default();
-    for (_, to) in &renames {
-        report.placed.push(dest.join(to));
-    }
+    let mut placed_files: Vec<(u64, PathBuf)> = Vec::new();
     let mut pending = wanted.len();
     let mut last_activity = tokio::time::Instant::now();
     let done_at_check = Arc::clone(&done);
@@ -1407,16 +1437,29 @@ pub async fn accept(
                 stream = conn.accept_uni() => {
                     let stream = stream?;
                     let tx = result_tx.clone();
-                    let (targets, claimed, ck, done, progress, permits, abandoned) = (
+                    let (targets, claimed, ck, done, progress, permits, abandoned, pre_publish) = (
                         targets.clone(), claimed.clone(), offer.content_key.clone(),
                         done.clone(), progress.clone(), permits.clone(), abandoned.clone(),
+                        pre_publish.clone(),
                     );
                     // The permit is waited for inside the task, so this loop
                     // keeps hearing stops, cancels and the inactivity timer.
                     streams.spawn(async move {
                         let r = match permits.acquire_owned().await {
                             Ok(_permit) => {
-                                receive_stream(stream, targets, claimed, ck, transfer_id, done, total, progress, abandoned).await
+                                receive_stream(
+                                    stream,
+                                    targets,
+                                    claimed,
+                                    ck,
+                                    transfer_id,
+                                    done,
+                                    total,
+                                    progress,
+                                    abandoned,
+                                    pre_publish,
+                                )
+                                .await
                             }
                             Err(_) => Err(Error::Protocol("semaphore closed")),
                         };
@@ -1427,14 +1470,23 @@ pub async fn accept(
                 }
                 Some(r) = result_rx.recv() => {
                     last_activity = tokio::time::Instant::now();
-                    let (index, ok) = match r {
-                    Ok(v) => v,
-                    // A stream can break because the sender stopped; its
-                    // cancel may still be on the way on the control stream.
-                    Err(e) => return Err(cancel_or(e, &mut ctl_rx).await),
-                };
-                    if ok { report.files_ok = report.files_ok.saturating_add(1); }
-                    else { report.files_failed = report.files_failed.saturating_add(1); }
+                    let (index, placed_path) = match r {
+                        Ok(v) => v,
+                        // A stream can break because the sender stopped; its
+                        // cancel may still be on the way on the control stream.
+                        Err(e) => return Err(cancel_or(e, &mut ctl_rx).await),
+                    };
+                    let ok = match placed_path {
+                        Some(actual) => {
+                            report.files_ok = report.files_ok.saturating_add(1);
+                            placed_files.push((index, actual));
+                            true
+                        }
+                        None => {
+                            report.files_failed = report.files_failed.saturating_add(1);
+                            false
+                        }
+                    };
                     send_control(&mut sealer, &mut send,
                         &Control::EntryDone { transfer_id, index, ok }).await?;
                     pending = pending.saturating_sub(1);
@@ -1475,6 +1527,15 @@ pub async fn accept(
         return Err(e);
     }
     created.keep = true;
+    placed_files.sort_by_key(|(idx, _)| *idx);
+    report.placed = placed_files.into_iter().map(|(_, p)| p).collect();
+    if wanted.is_empty() {
+        for dir in &created.dirs {
+            if dir.parent() == Some(dest) {
+                report.placed.push(dir.clone());
+            }
+        }
+    }
     report.bytes = done.load(Ordering::Relaxed);
     let _ = send.finish();
     // Wait briefly for the sender to close, so our last messages arrive.
@@ -2020,5 +2081,204 @@ mod tests {
         // The probe leaves nothing behind.
         assert_eq!(std::fs::read_dir(&real).unwrap().count(), 0);
         std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[tokio::test]
+    async fn pre_publish_hook_runs_before_placement_and_reports_actual_no_clobber_path() {
+        let (sender, receiver) =
+            crate::transport::testing::over_slow_relay(Duration::from_millis(1)).await;
+        let (schan, mut rchan, skeys, scert) = secure_pair(&sender, &receiver).await;
+        let dest = std::env::temp_dir().join(format!("td-prepub-ok-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dest);
+        std::fs::create_dir_all(&dest).unwrap();
+
+        let payload = b"verified-transfer-bytes";
+        let entries = vec![bytes_entry(
+            &["report.txt"],
+            payload,
+            *blake3::hash(payload).as_bytes(),
+        )];
+        let send = {
+            let sender = sender.clone();
+            tokio::spawn(async move {
+                send_files(
+                    &sender,
+                    schan,
+                    &skeys,
+                    entries,
+                    false,
+                    Arc::new(|_, _| {}),
+                    &Stop::new(),
+                )
+                .await
+            })
+        };
+
+        let offer = receive_offer(&mut rchan, &scert).await.unwrap();
+        let seen_staged = Arc::new(std::sync::Mutex::new(Vec::<PathBuf>::new()));
+        let seen_clone = Arc::clone(&seen_staged);
+        let dest_clone = dest.clone();
+        let hook: PrePublishHook = Arc::new(move |staged: &Path| {
+            let name = staged
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or_default();
+            assert!(
+                name.starts_with(".totaldrop-") && name.ends_with(".part"),
+                "pre_publish must run on staged .part file, got {staged:?}"
+            );
+            assert!(
+                !dest_clone.join("report.txt").exists(),
+                "final path must not exist before pre_publish finishes"
+            );
+            seen_clone.lock().unwrap().push(staged.to_path_buf());
+            // Simulate a concurrent process creating the planned destination name
+            // right before placement so no-clobber picks `report (2).txt`.
+            std::fs::write(dest_clone.join("report.txt"), b"unrelated")?;
+            Ok(())
+        });
+
+        let report = accept_with_hook(
+            &receiver,
+            rchan,
+            offer,
+            &dest,
+            Arc::new(|_, _| {}),
+            &Stop::new(),
+            Some(hook),
+        )
+        .await
+        .unwrap();
+        let _ = send.await.unwrap().unwrap();
+
+        assert_eq!(seen_staged.lock().unwrap().len(), 1);
+        assert_eq!(report.files_ok, 1);
+        assert_eq!(report.files_failed, 0);
+        assert_eq!(report.placed, vec![dest.join("report (2).txt")]);
+        assert_eq!(
+            std::fs::read(dest.join("report.txt")).unwrap(),
+            b"unrelated"
+        );
+        assert_eq!(std::fs::read(dest.join("report (2).txt")).unwrap(), payload);
+        let _ = std::fs::remove_dir_all(&dest);
+    }
+
+    #[tokio::test]
+    async fn pre_publish_hook_failure_aborts_without_publishing_file() {
+        let (sender, receiver) =
+            crate::transport::testing::over_slow_relay(Duration::from_millis(1)).await;
+        let (schan, mut rchan, skeys, scert) = secure_pair(&sender, &receiver).await;
+        let dest = std::env::temp_dir().join(format!("td-prepub-fail-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dest);
+        std::fs::create_dir_all(&dest).unwrap();
+
+        let payload = b"must-not-publish-untagged";
+        let entries = vec![bytes_entry(
+            &["secret.bin"],
+            payload,
+            *blake3::hash(payload).as_bytes(),
+        )];
+        let send = {
+            let sender = sender.clone();
+            tokio::spawn(async move {
+                send_files(
+                    &sender,
+                    schan,
+                    &skeys,
+                    entries,
+                    false,
+                    Arc::new(|_, _| {}),
+                    &Stop::new(),
+                )
+                .await
+            })
+        };
+
+        let offer = receive_offer(&mut rchan, &scert).await.unwrap();
+        let hook: PrePublishHook = Arc::new(|_staged: &Path| {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "simulated ENOTSUP",
+            ))
+        });
+
+        let err = accept_with_hook(
+            &receiver,
+            rchan,
+            offer,
+            &dest,
+            Arc::new(|_, _| {}),
+            &Stop::new(),
+            Some(hook),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(err, Error::Io(ref e) if e.kind() == std::io::ErrorKind::Unsupported),
+            "expected Unsupported I/O error, got {err:?}"
+        );
+        let _ = send.await;
+        assert_eq!(
+            std::fs::read_dir(&dest).unwrap().count(),
+            0,
+            "destination must stay empty when pre_publish fails"
+        );
+        let _ = std::fs::remove_dir_all(&dest);
+    }
+
+    #[tokio::test]
+    async fn failed_entry_is_omitted_from_report_placed() {
+        let (sender, receiver) =
+            crate::transport::testing::over_slow_relay(Duration::from_millis(1)).await;
+        let (schan, mut rchan, skeys, scert) = secure_pair(&sender, &receiver).await;
+        let dest = std::env::temp_dir().join(format!("td-placed-partial-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dest);
+        std::fs::create_dir_all(&dest).unwrap();
+
+        let good_bytes = b"good-file";
+        let bad_bytes = b"corrupt-file";
+        let entries = vec![
+            bytes_entry(
+                &["good.txt"],
+                good_bytes,
+                *blake3::hash(good_bytes).as_bytes(),
+            ),
+            bytes_entry(&["bad.txt"], bad_bytes, [0xFFu8; 32]),
+        ];
+        let send = {
+            let sender = sender.clone();
+            tokio::spawn(async move {
+                send_files(
+                    &sender,
+                    schan,
+                    &skeys,
+                    entries,
+                    false,
+                    Arc::new(|_, _| {}),
+                    &Stop::new(),
+                )
+                .await
+            })
+        };
+
+        let offer = receive_offer(&mut rchan, &scert).await.unwrap();
+        let report = accept_with_hook(
+            &receiver,
+            rchan,
+            offer,
+            &dest,
+            Arc::new(|_, _| {}),
+            &Stop::new(),
+            None,
+        )
+        .await
+        .unwrap();
+        let _ = send.await.unwrap().unwrap();
+
+        assert_eq!(report.files_ok, 1);
+        assert_eq!(report.files_failed, 1);
+        assert_eq!(report.placed, vec![dest.join("good.txt")]);
+        assert!(!dest.join("bad.txt").exists());
+        let _ = std::fs::remove_dir_all(&dest);
     }
 }
