@@ -516,6 +516,63 @@ impl MacLocalizationBundle {
         }
     }
 
+    /// Formats the localized over-limit text warning (`sendTextTooLong`) using `MAX_TEXT`.
+    #[must_use]
+    pub fn format_send_text_too_long(&self) -> String {
+        let limit = self.format_bytes(totaldrop_core::MAX_TEXT);
+        self.strings
+            .get("sendTextTooLong", &[("size", Arg::Text(&limit))])
+    }
+
+    /// Formats a localized completion summary covering text, full file transfers,
+    /// and partial verification failures (including both verified and failed counts
+    /// in all 35 languages).
+    #[must_use]
+    pub fn format_transfer_done_summary(
+        &self,
+        files_ok: usize,
+        files_failed: usize,
+        bytes: u64,
+        is_text: bool,
+        is_sender: bool,
+        folder_display: Option<&str>,
+    ) -> String {
+        if is_text {
+            return if is_sender {
+                self.text("sendTextDone")
+            } else {
+                self.text("receiveTextDone")
+            };
+        }
+        if files_failed > 0 {
+            let failed = u64::try_from(files_failed).unwrap_or(u64::MAX);
+            let failed_msg = self
+                .strings
+                .get("sendSomeFailed", &[("count", Arg::Count(failed))]);
+            if files_ok > 0 {
+                let verified = format_selection_summary(files_ok, bytes, self);
+                return format!("{verified} · {failed_msg}");
+            }
+            return failed_msg;
+        }
+        if !is_sender
+            && let Some(folder) = folder_display
+            && !folder.is_empty()
+        {
+            let safe_folder = self.sanitize_filename(folder);
+            return self
+                .strings
+                .get("receiveSaveTo", &[("folder", Arg::Text(&safe_folder))]);
+        }
+        if is_sender {
+            let ok = u64::try_from(files_ok).unwrap_or(u64::MAX);
+            return self
+                .strings
+                .get("sendDoneBody", &[("count", Arg::Count(ok))]);
+        }
+        format_selection_summary(files_ok, bytes, self)
+    }
+
     /// Exports a JSON snapshot of resolved UI strings and metadata for SwiftUI initialization.
     #[must_use]
     pub fn export_swiftui_json(&self) -> String {
@@ -530,6 +587,8 @@ impl MacLocalizationBundle {
             "locale": self.tag(),
             "isRtl": self.is_rtl(),
             "isDraft": self.has_drafts(),
+            "maxTextBytes": totaldrop_core::MAX_TEXT,
+            "textTooLongMessage": self.format_send_text_too_long(),
             "strings": entries,
         })
         .to_string()
@@ -1136,5 +1195,28 @@ mod tests {
         assert_eq!(batch.skipped[0].1, FinderSkipReason::UnreadableOnDisk);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn transfer_done_summary_and_max_text_metadata_are_localized() {
+        let en = english_bundle();
+        let snapshot: serde_json::Value = serde_json::from_str(&en.export_swiftui_json()).unwrap();
+        assert_eq!(snapshot["maxTextBytes"], totaldrop_core::MAX_TEXT);
+        assert!(
+            snapshot["textTooLongMessage"]
+                .as_str()
+                .is_some_and(|s| s.contains("MB"))
+        );
+
+        let en_partial = en.format_transfer_done_summary(2, 1, 4096, false, false, Some("TD"));
+        assert!(en_partial.contains("2"));
+        assert!(en_partial.contains("discarded"));
+
+        let ar =
+            MacLocalizationBundle::from_macos_preferences(&["ar-SA".to_owned()], Some("ar_SA"));
+        let ar_partial = ar.format_transfer_done_summary(2, 1, 4096, false, false, Some("TD"));
+        assert!(!ar_partial.contains("verified"));
+        assert!(!ar_partial.contains("failed"));
+        assert!(!ar_partial.is_empty());
     }
 }
