@@ -798,21 +798,34 @@ pub unsafe extern "C" fn totaldrop_mac_session_start_send_files(
 
 /// Starts an asynchronous inline text send session.
 ///
+/// Accepts an explicit UTF-8 byte buffer (`text_utf8`, `text_len`) so embedded
+/// NUL code points (`U+0000`) are preserved rather than silently truncated.
+///
 /// Returns a monotonic non-zero handle, or `0` on invalid input.
 ///
 /// # Safety
 ///
-/// Each non-null pointer must point to a valid NUL-terminated C string.
+/// `text_utf8` must be non-null and valid for reads of `text_len` bytes.
+/// Each other non-null pointer must point to a valid NUL-terminated C string.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn totaldrop_mac_session_start_send_text(
-    text: *const c_char,
+    text_utf8: *const c_char,
+    text_len: u64,
     config_json: *const c_char,
     preferred_langs_json: *const c_char,
     numeric_locale: *const c_char,
 ) -> u64 {
     guard_ffi_u64(|| {
-        // SAFETY: Forwarded from this function's safety contract.
-        let Ok(Some(raw_text)) = (unsafe { read_optional_c_str(text) }) else {
+        if text_utf8.is_null() || text_len == 0 || text_len > totaldrop_core::MAX_TEXT {
+            return 0;
+        }
+        let Ok(len) = usize::try_from(text_len) else {
+            return 0;
+        };
+        // SAFETY: Forwarded from this function's safety contract (`text_utf8`
+        // is non-null and valid for `len` bytes).
+        let raw_bytes = unsafe { std::slice::from_raw_parts(text_utf8.cast::<u8>(), len) };
+        let Ok(raw_text) = std::str::from_utf8(raw_bytes) else {
             return 0;
         };
         if raw_text.is_empty() {
@@ -883,6 +896,9 @@ pub unsafe extern "C" fn totaldrop_mac_session_start_receive(
 
 /// Accepts a pending incoming offer for `handle`.
 ///
+/// Preserves the exact destination path verbatim (without trimming whitespace);
+/// `NULL` and empty strings are treated as `None` (valid for text offers).
+///
 /// # Safety
 ///
 /// `dest_dir` must either be null (for text offers) or point to a valid
@@ -895,10 +911,7 @@ pub unsafe extern "C" fn totaldrop_mac_session_accept_offer(
     guard_ffi_i32(|| {
         // SAFETY: Forwarded from this function's safety contract.
         let dir_opt = match unsafe { read_optional_c_str(dest_dir) } {
-            Ok(v) => v
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(PathBuf::from),
+            Ok(v) => v.filter(|s| !s.is_empty()).map(PathBuf::from),
             Err(_) => return FFI_ERR_INVALID_UTF8,
         };
         sessions::accept_offer(handle, dir_opt)
@@ -1323,7 +1336,8 @@ mod tests {
             std::env::temp_dir().join(format!("totaldrop-macos-ffi-e2e-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&temp_root);
         let src_dir = temp_root.join("src");
-        let dst_dir = temp_root.join("dst");
+        // Trailing space verifies `totaldrop_mac_session_accept_offer` preserves exact paths without trimming.
+        let dst_dir = temp_root.join("dst ");
         std::fs::create_dir_all(&src_dir).unwrap();
         std::fs::create_dir_all(&dst_dir).unwrap();
         let src_file = src_dir.join("mac-e2e-sample.bin");
@@ -1414,11 +1428,13 @@ mod tests {
         assert_eq!(totaldrop_mac_session_destroy(send_handle), FFI_OK);
         assert_eq!(totaldrop_mac_session_destroy(recv_handle), FFI_OK);
 
-        // 2. Real inline text send -> receive (with Bidi sanitization check).
-        let secret_note = "macOS note \u{202E}rtl-check";
+        // 2. Real inline text send -> receive preserving embedded NUL and revealing Bidi controls.
+        let secret_note = "macOS note \0\u{202E}rtl-check";
+        let secret_bytes = secret_note.as_bytes();
         let text_send = unsafe {
             totaldrop_mac_session_start_send_text(
-                cstr(secret_note).as_ptr(),
+                secret_bytes.as_ptr().cast::<c_char>(),
+                u64::try_from(secret_bytes.len()).unwrap(),
                 cstr(&cfg).as_ptr(),
                 cstr("en-US").as_ptr(),
                 cstr("en_US").as_ptr(),
@@ -1463,7 +1479,10 @@ mod tests {
         );
         assert_eq!(final_text["is_text"], true);
         assert_eq!(final_text["received_text"], secret_note);
-        assert_eq!(final_text["sanitized_text"], "macOS note <U+202E>rtl-check");
+        assert_eq!(
+            final_text["sanitized_text"],
+            "macOS note <U+0000><U+202E>rtl-check"
+        );
         assert_eq!(final_text["text_had_hidden_controls"], true);
 
         let _ = poll_events_until(text_send, Duration::from_secs(15), |ev| {
@@ -1471,6 +1490,54 @@ mod tests {
         });
         assert_eq!(totaldrop_mac_session_destroy(text_send), FFI_OK);
         assert_eq!(totaldrop_mac_session_destroy(text_recv), FFI_OK);
+
+        // 3. Sender stopping while receiver reviews an offer must dismiss the pending offer.
+        let abort_bytes = b"cancel-me";
+        let abort_send = unsafe {
+            totaldrop_mac_session_start_send_text(
+                abort_bytes.as_ptr().cast::<c_char>(),
+                u64::try_from(abort_bytes.len()).unwrap(),
+                cstr(&cfg).as_ptr(),
+                cstr("en-US").as_ptr(),
+                cstr("en_US").as_ptr(),
+            )
+        };
+        assert_ne!(abort_send, 0);
+        let abort_ready = poll_events_until(abort_send, Duration::from_secs(10), |ev| {
+            ev["event"] == "code_ready"
+        });
+        let abort_code = abort_ready
+            .iter()
+            .find(|ev| ev["event"] == "code_ready")
+            .unwrap()["display_code"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+
+        let abort_recv = unsafe {
+            totaldrop_mac_session_start_receive(
+                cstr(&abort_code).as_ptr(),
+                cstr(&cfg).as_ptr(),
+                cstr("en-US").as_ptr(),
+                cstr("en_US").as_ptr(),
+            )
+        };
+        let abort_offer = poll_events_until(abort_recv, Duration::from_secs(15), |ev| {
+            ev["event"] == "offer_ready" || ev["event"] == "failed"
+        });
+        assert_eq!(abort_offer.last().unwrap()["event"], "offer_ready");
+
+        assert_eq!(totaldrop_mac_session_stop(abort_send), FFI_OK);
+        let recv_after_stop = poll_events_until(abort_recv, Duration::from_secs(10), |ev| {
+            ev["event"] == "failed"
+        });
+        assert_eq!(recv_after_stop.last().unwrap()["event"], "failed");
+        assert_eq!(
+            unsafe { totaldrop_mac_session_accept_offer(abort_recv, ptr::null()) },
+            FFI_ERR_INVALID_STATE
+        );
+        assert_eq!(totaldrop_mac_session_destroy(abort_send), FFI_OK);
+        assert_eq!(totaldrop_mac_session_destroy(abort_recv), FFI_OK);
 
         rv_task.abort();
         let _ = std::fs::remove_dir_all(&temp_root);

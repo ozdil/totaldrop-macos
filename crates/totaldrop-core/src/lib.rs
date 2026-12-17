@@ -42,7 +42,7 @@ use totaldrop_proto::wire::{Certificate, Hints};
 pub use error::{Cause, Error, Result};
 pub use stop::Stop;
 pub use transfer::{
-    MAX_TEXT, OfferSummary, ReceiveReport, SendReport, TEXT_FILE, check_destination,
+    MAX_TEXT, OfferSummary, PrePublishHook, ReceiveReport, SendReport, TEXT_FILE, check_destination,
 };
 
 /// Something worth telling the person while a transfer runs.
@@ -720,6 +720,14 @@ impl IncomingOffer {
         &self.words
     }
 
+    /// Waits until the sender closes or loses the QUIC connection while this
+    /// offer is awaiting a local accept or decline decision.
+    ///
+    /// Cancel-safe: dropping this future does not disturb the control stream.
+    pub async fn closed(&self) -> Error {
+        Error::from(self.conn.closed().await)
+    }
+
     /// Accept and write everything beneath `dest`.
     pub async fn accept(self, dest: &Path, events: Events) -> Result<ReceiveReport> {
         self.accept_with(dest, events, &Stop::new()).await
@@ -734,13 +742,27 @@ impl IncomingOffer {
         events: Events,
         stop: &Stop,
     ) -> Result<ReceiveReport> {
-        let report = transfer::accept(
+        self.accept_with_hook(dest, events, stop, None).await
+    }
+
+    /// Like [`IncomingOffer::accept_with`], invoking `pre_publish` on each
+    /// created destination directory and each verified staged `.part` file
+    /// before it is published at its final path.
+    pub async fn accept_with_hook(
+        self,
+        dest: &Path,
+        events: Events,
+        stop: &Stop,
+        pre_publish: Option<PrePublishHook>,
+    ) -> Result<ReceiveReport> {
+        let report = transfer::accept_with_hook(
             &self.conn,
             self.chan,
             self.offer,
             dest,
             progress_from(&events),
             stop,
+            pre_publish,
         )
         .await;
         self.conn.close(0u32.into(), b"done");

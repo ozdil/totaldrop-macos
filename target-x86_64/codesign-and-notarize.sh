@@ -24,7 +24,53 @@ if [[ -z "${APPLE_DEVELOPER_ID_APPLICATION:-}" ]]; then
 fi
 
 echo "==> [x86_64] Signing with Developer ID Application + Hardened Runtime"
+
+embed_and_verify_profile() {
+  local profile_path="$1"
+  local target_bundle="$2"
+  local expected_bundle_id="$3"
+  local label="$4"
+
+  if [[ -z "${profile_path}" || ! -f "${profile_path}" ]]; then
+    echo "error: missing Developer ID provisioning profile for ${label} (set APPLE_APP_PROVISIONING_PROFILE / APPLE_EXT_PROVISIONING_PROFILE)" >&2
+    exit 1
+  fi
+
+  python3 - "${profile_path}" "${expected_bundle_id}" <<'PY'
+import plistlib, subprocess, sys
+
+profile_path, expected_bundle_id = sys.argv[1], sys.argv[2]
+xml_bytes = subprocess.check_output(["security", "cms", "-D", "-i", profile_path])
+doc = plistlib.loads(xml_bytes)
+ent = doc.get("Entitlements") or {}
+app_id = str(ent.get("com.apple.application-identifier") or ent.get("application-identifier") or "")
+groups = [str(g) for g in (ent.get("com.apple.security.application-groups") or [])]
+
+if not app_id.endswith("." + expected_bundle_id) and app_id != expected_bundle_id:
+    raise SystemExit(
+        f"error: provisioning profile {profile_path} authorizes {app_id!r}, expected suffix '.{expected_bundle_id}'"
+    )
+if "group.app.totaldrop.mac" not in groups:
+    raise SystemExit(
+        f"error: provisioning profile {profile_path} does not authorize App Group 'group.app.totaldrop.mac' (got {groups!r})"
+    )
+PY
+
+  cp "${profile_path}" "${target_bundle}/Contents/embedded.provisionprofile"
+}
+
+embed_and_verify_profile \
+  "${APPLE_APP_PROVISIONING_PROFILE:-}" \
+  "${APP_BUNDLE}" \
+  "app.totaldrop.mac" \
+  "TotalDrop.app"
+
 if [[ -d "${EXT_BUNDLE}" ]]; then
+  embed_and_verify_profile \
+    "${APPLE_EXT_PROVISIONING_PROFILE:-}" \
+    "${EXT_BUNDLE}" \
+    "app.totaldrop.mac.FinderShareExtension" \
+    "FinderShareExtension.appex"
   codesign \
     --force \
     --options runtime \

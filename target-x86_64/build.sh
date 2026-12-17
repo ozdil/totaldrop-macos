@@ -18,6 +18,12 @@ APP_BUNDLE="${OUT_DIR}/TotalDrop.app"
 
 export MACOSX_DEPLOYMENT_TARGET="15.0"
 
+if [[ "${CODEQL_ACTION_INIT_HAS_RUN:-}" == "true" || -n "${CODEQL_EXTRACTOR_SWIFT_ROOT:-}" || "${TOTALDROP_CODEQL_LINK_STUBS:-}" == "1" ]]; then
+  echo "error: refusing to package TotalDrop.app while CodeQL link-stub environment variables are set" >&2
+  exit 1
+fi
+export TOTALDROP_FORBID_CODEQL_LINK_STUBS="1"
+
 echo "==> [x86_64] Building Rust C ABI FFI staticlib (${RUST_TARGET})"
 rustup target add "${RUST_TARGET}"
 cargo build \
@@ -27,14 +33,20 @@ cargo build \
   --release \
   --locked
 
+FFI_ARCHIVE="${ROOT_DIR}/target/${RUST_TARGET}/release/libtotaldrop_macos_ffi.a"
+if [[ ! -f "${FFI_ARCHIVE}" ]]; then
+  echo "error: missing Rust FFI archive at ${FFI_ARCHIVE}" >&2
+  exit 1
+fi
+
 echo "==> [x86_64] Building Swift 6 macOS UI and Finder Share Extension (${SWIFT_ARCH})"
 swift build \
   --package-path "${ROOT_DIR}/ui-swiftui-macos" \
   --product TotalDropMac \
   --arch "${SWIFT_ARCH}" \
   --configuration release \
-  -Xlinker "-L${ROOT_DIR}/target/${RUST_TARGET}/release" \
-  -Xlinker "-ltotaldrop_macos_ffi"
+  -Xlinker -force_load \
+  -Xlinker "${FFI_ARCHIVE}"
 
 swift build \
   --package-path "${ROOT_DIR}/ui-swiftui-macos" \
@@ -58,10 +70,18 @@ mkdir -p \
 cp "${BIN_DIR}/TotalDropMac" "${APP_BUNDLE}/Contents/MacOS/TotalDropMac"
 chmod 755 "${APP_BUNDLE}/Contents/MacOS/TotalDropMac"
 
-if [[ -f "${BIN_DIR}/libFinderShareExtension.dylib" ]]; then
-  cp "${BIN_DIR}/libFinderShareExtension.dylib" \
-     "${APP_BUNDLE}/Contents/PlugIns/FinderShareExtension.appex/Contents/MacOS/libFinderShareExtension.dylib"
-  chmod 755 "${APP_BUNDLE}/Contents/PlugIns/FinderShareExtension.appex/Contents/MacOS/libFinderShareExtension.dylib"
+EXT_SRC="${BIN_DIR}/FinderShareExtension"
+EXT_DST="${APP_BUNDLE}/Contents/PlugIns/FinderShareExtension.appex/Contents/MacOS/FinderShareExtension"
+if [[ ! -f "${EXT_SRC}" ]]; then
+  echo "error: missing FinderShareExtension executable at ${EXT_SRC}" >&2
+  exit 1
+fi
+cp "${EXT_SRC}" "${EXT_DST}"
+chmod 755 "${EXT_DST}"
+EXT_FILE_DESC="$(file "${EXT_DST}")"
+if [[ "${EXT_FILE_DESC}" != *"Mach-O"* || "${EXT_FILE_DESC}" != *"executable"* || "${EXT_FILE_DESC}" == *"shared library"* ]]; then
+  echo "error: FinderShareExtension must be a Mach-O executable, got: ${EXT_FILE_DESC}" >&2
+  exit 1
 fi
 
 sed \
@@ -93,12 +113,16 @@ if [[ "${BUILD_UNIVERSAL:-0}" == "1" && -f "${ROOT_DIR}/dist/arm64/TotalDrop.app
     -output "${ROOT_DIR}/dist/universal/TotalDrop.app/Contents/MacOS/TotalDropMac" \
     "${ROOT_DIR}/dist/arm64/TotalDrop.app/Contents/MacOS/TotalDropMac" \
     "${APP_BUNDLE}/Contents/MacOS/TotalDropMac"
-  if [[ -f "${ROOT_DIR}/dist/arm64/TotalDrop.app/Contents/PlugIns/FinderShareExtension.appex/Contents/MacOS/libFinderShareExtension.dylib" && -f "${APP_BUNDLE}/Contents/PlugIns/FinderShareExtension.appex/Contents/MacOS/libFinderShareExtension.dylib" ]]; then
-    lipo -create \
-      -output "${ROOT_DIR}/dist/universal/TotalDrop.app/Contents/PlugIns/FinderShareExtension.appex/Contents/MacOS/libFinderShareExtension.dylib" \
-      "${ROOT_DIR}/dist/arm64/TotalDrop.app/Contents/PlugIns/FinderShareExtension.appex/Contents/MacOS/libFinderShareExtension.dylib" \
-      "${APP_BUNDLE}/Contents/PlugIns/FinderShareExtension.appex/Contents/MacOS/libFinderShareExtension.dylib"
+
+  ARM64_EXT="${ROOT_DIR}/dist/arm64/TotalDrop.app/Contents/PlugIns/FinderShareExtension.appex/Contents/MacOS/FinderShareExtension"
+  if [[ ! -f "${ARM64_EXT}" ]]; then
+    echo "error: missing arm64 FinderShareExtension executable for universal lipo: ${ARM64_EXT}" >&2
+    exit 1
   fi
+  lipo -create \
+    -output "${ROOT_DIR}/dist/universal/TotalDrop.app/Contents/PlugIns/FinderShareExtension.appex/Contents/MacOS/FinderShareExtension" \
+    "${ARM64_EXT}" \
+    "${EXT_DST}"
 fi
 
 echo "==> [x86_64] Bundle staged at ${APP_BUNDLE}"

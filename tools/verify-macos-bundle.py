@@ -68,6 +68,58 @@ def verify_icns(icns_path: Path) -> None:
             )
 
 
+MACHO_MAGICS: set[bytes] = {
+    b"\xcf\xfa\xed\xfe",  # MH_MAGIC_64 (little-endian)
+    b"\xfe\xed\xfa\xcf",  # MH_CIGAM_64 (big-endian)
+    b"\xca\xfe\xba\xbe",  # FAT_MAGIC
+    b"\xbe\xba\xfe\xca",  # FAT_CIGAM
+    b"\xca\xfe\xba\xbf",  # FAT_MAGIC_64
+    b"\xbf\xba\xfe\xca",  # FAT_CIGAM_64
+}
+
+
+def verify_macho_magic(bin_path: Path, label: str) -> None:
+    head = bin_path.read_bytes()[:4]
+    if head not in MACHO_MAGICS:
+        raise ValueError(f"{label} ({bin_path}) is not a Mach-O binary (magic={head!r})")
+
+
+def verify_native_binary(
+    bin_path: Path,
+    label: str,
+    expected_arch: str | None,
+    require_extension_main: bool = False,
+) -> None:
+    file_out = subprocess.check_output(["file", str(bin_path)], text=True).strip()
+    if "Mach-O" not in file_out or "executable" not in file_out or "shared library" in file_out:
+        raise ValueError(f"{label} must be a Mach-O executable, got: {file_out!r}")
+
+    lipo_out = subprocess.check_output(["lipo", "-archs", str(bin_path)], text=True).strip()
+    archs = set(lipo_out.split())
+    if expected_arch == "universal":
+        if archs != {"arm64", "x86_64"}:
+            raise ValueError(f"{label}: expected universal Mach-O (arm64 x86_64), got {lipo_out!r}")
+    elif expected_arch:
+        if expected_arch not in archs:
+            raise ValueError(f"{label}: expected Mach-O arch {expected_arch!r}, got {lipo_out!r}")
+
+    otool_out = subprocess.check_output(["otool", "-L", str(bin_path)], text=True)
+    for dep in parse_otool_dependencies(otool_out):
+        allowed = (
+            dep.startswith("/System/Library/")
+            or dep.startswith("/usr/lib/")
+            or dep.startswith("@rpath/")
+            or dep.startswith("@executable_path/")
+        )
+        if not allowed:
+            raise ValueError(f"non-system dylib dependency leaked into {label}: {dep}")
+
+    if require_extension_main:
+        nm_out = subprocess.check_output(["nm", "-u", str(bin_path)], text=True)
+        if "_NSExtensionMain" not in nm_out:
+            raise ValueError(f"{label} does not reference _NSExtensionMain entry point")
+
+
 def verify_bundle(
     app_bundle: Path,
     expected_version: str,
@@ -82,7 +134,8 @@ def verify_bundle(
     icns_path = contents / "Resources" / "AppIcon.icns"
     xcstrings_path = contents / "Resources" / "Localizable.xcstrings"
     aasa_path = contents / "Resources" / "apple-app-site-association"
-    ext_plist_path = contents / "PlugIns" / "FinderShareExtension.appex" / "Contents" / "Info.plist"
+    ext_contents = contents / "PlugIns" / "FinderShareExtension.appex" / "Contents"
+    ext_plist_path = ext_contents / "Info.plist"
 
     for req in (
         info_plist_path,
@@ -126,11 +179,21 @@ def verify_bundle(
     ext_plist = plistlib.loads(ext_plist_path.read_bytes())
     if ext_plist.get("CFBundleIdentifier") != "app.totaldrop.mac.FinderShareExtension":
         raise ValueError(f"unexpected extension bundle ID: {ext_plist.get('CFBundleIdentifier')!r}")
+    ext_exe_name = ext_plist.get("CFBundleExecutable")
+    if ext_exe_name != "FinderShareExtension" or str(ext_exe_name).endswith(".dylib"):
+        raise ValueError(
+            f"extension CFBundleExecutable must be 'FinderShareExtension' (not a dylib), got {ext_exe_name!r}"
+        )
+    ext_exe_path = ext_contents / "MacOS" / str(ext_exe_name)
+    if not ext_exe_path.is_file() or ext_exe_path.stat().st_size == 0:
+        raise ValueError(f"missing or empty extension executable: {ext_exe_path}")
     if ext_plist.get("CFBundleShortVersionString") != expected_version:
         raise ValueError("extension CFBundleShortVersionString mismatch")
     if str(ext_plist.get("CFBundleVersion", "")) != expected_build:
         raise ValueError("extension CFBundleVersion mismatch")
 
+    verify_macho_magic(exe_path, "TotalDropMac")
+    verify_macho_magic(ext_exe_path, "FinderShareExtension")
     verify_icns(icns_path)
 
     xc = json.loads(xcstrings_path.read_text(encoding="utf-8"))
@@ -144,25 +207,13 @@ def verify_bundle(
         raise ValueError("apple-app-site-association missing app.totaldrop.mac")
 
     if check_native:
-        lipo_out = subprocess.check_output(["lipo", "-archs", str(exe_path)], text=True).strip()
-        archs = set(lipo_out.split())
-        if expected_arch == "universal":
-            if archs != {"arm64", "x86_64"}:
-                raise ValueError(f"expected universal Mach-O (arm64 x86_64), got {lipo_out!r}")
-        elif expected_arch:
-            if expected_arch not in archs:
-                raise ValueError(f"expected Mach-O arch {expected_arch!r}, got {lipo_out!r}")
-
-        otool_out = subprocess.check_output(["otool", "-L", str(exe_path)], text=True)
-        for dep in parse_otool_dependencies(otool_out):
-            allowed = (
-                dep.startswith("/System/Library/")
-                or dep.startswith("/usr/lib/")
-                or dep.startswith("@rpath/")
-                or dep.startswith("@executable_path/")
-            )
-            if not allowed:
-                raise ValueError(f"non-system dylib dependency leaked into TotalDropMac: {dep}")
+        verify_native_binary(exe_path, "TotalDropMac", expected_arch, require_extension_main=False)
+        verify_native_binary(
+            ext_exe_path,
+            "FinderShareExtension",
+            expected_arch,
+            require_extension_main=True,
+        )
 
         subprocess.run(
             ["codesign", "--verify", "--deep", "--strict", "--verbose=2", str(app_bundle)],
@@ -206,10 +257,11 @@ def run_self_test() -> None:
         app = Path(tmp) / "TotalDrop.app"
         (app / "Contents" / "MacOS").mkdir(parents=True)
         (app / "Contents" / "Resources").mkdir(parents=True)
-        (app / "Contents" / "PlugIns" / "FinderShareExtension.appex" / "Contents" / "MacOS").mkdir(
-            parents=True
-        )
+        ext_macos_dir = app / "Contents" / "PlugIns" / "FinderShareExtension.appex" / "Contents" / "MacOS"
+        ext_macos_dir.mkdir(parents=True)
         (app / "Contents" / "MacOS" / "TotalDropMac").write_bytes(b"\xcf\xfa\xed\xfe\x00" * 16)
+        ext_bin = ext_macos_dir / "FinderShareExtension"
+        ext_bin.write_bytes(b"\xcf\xfa\xed\xfe\x00" * 16)
         (app / "Contents" / "PkgInfo").write_text("APPL????\n", encoding="utf-8")
 
         for src, dst in (
@@ -238,6 +290,35 @@ def run_self_test() -> None:
             app / "Contents" / "Resources" / "apple-app-site-association",
         )
         verify_bundle(app, "0.3.0-beta.6", "6", check_native=False)
+
+        # Negative test: empty extension MacOS directory must be rejected.
+        ext_bin.unlink()
+        try:
+            verify_bundle(app, "0.3.0-beta.6", "6", check_native=False)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("expected missing FinderShareExtension executable to fail")
+        ext_bin.write_bytes(b"\xcf\xfa\xed\xfe\x00" * 16)
+
+        # Negative test: dylib declared as extension CFBundleExecutable must be rejected.
+        ext_plist_file = app / "Contents" / "PlugIns" / "FinderShareExtension.appex" / "Contents" / "Info.plist"
+        orig_ext_plist = ext_plist_file.read_text(encoding="utf-8")
+        ext_plist_file.write_text(
+            orig_ext_plist.replace(
+                "<string>FinderShareExtension</string>",
+                "<string>libFinderShareExtension.dylib</string>",
+                1,
+            ),
+            encoding="utf-8",
+        )
+        try:
+            verify_bundle(app, "0.3.0-beta.6", "6", check_native=False)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("expected dylib extension CFBundleExecutable to fail")
+        ext_plist_file.write_text(orig_ext_plist, encoding="utf-8")
 
         # Negative test: non-numeric CFBundleVersion must be rejected.
         bad_plist = app / "Contents" / "Info.plist"

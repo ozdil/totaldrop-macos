@@ -98,6 +98,8 @@ jobs:
       - name: Build Rust C ABI FFI staticlib (Intel x86_64)
         run: cargo build --release --locked -p totaldrop-macos-ffi --target x86_64-apple-darwin
       - name: Test Swift 6 macOS UI linked against live libtotaldrop_macos_ffi.a
+        env:
+          TOTALDROP_FORBID_CODEQL_LINK_STUBS: "1"
         run: |
           HOST_ARCH="$(uname -m)"
           if [ "$HOST_ARCH" = "arm64" ]; then
@@ -107,8 +109,8 @@ jobs:
           fi
           swift test \
             --package-path ui-swiftui-macos \
-            -Xlinker "-L${PWD}/target/${RUST_HOST_TARGET}/release" \
-            -Xlinker "-ltotaldrop_macos_ffi"
+            -Xlinker -force_load \
+            -Xlinker "${PWD}/target/${RUST_HOST_TARGET}/release/libtotaldrop_macos_ffi.a"
       - name: Assemble, ad-hoc sign, package & verify TotalDrop.app (arm64 + universal)
         run: |
           ./target-arm64/build.sh

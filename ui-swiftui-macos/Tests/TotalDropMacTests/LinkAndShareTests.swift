@@ -402,4 +402,161 @@ struct LinkAndShareTests {
         await model.awaitPendingTeardowns()
         #expect(mock.destroyedHandles == [100])
     }
+
+    @Test("Default relay URL matches core /v0/relay path")
+    @MainActor
+    func defaultRelayMatchesCorePath() {
+        let mock = MockSessionBridge()
+        let model = MacAppModel(bridge: mock, preferredLanguages: ["en-US"], numericLocale: "en_US")
+        #expect(model.relayServer == "wss://relay.totaldrop.app/v0/relay")
+        #expect(MacAppModel.defaultRelayServer == "wss://relay.totaldrop.app/v0/relay")
+    }
+
+    @Test("NDJSON decode errors emit a terminal failed event without leaking raw payload")
+    func malformedNDJSONEmitsTerminalFailedEvent() {
+        let secret = "TOP-SECRET-TOKEN-12345"
+        let malformed = "{\"event\":\"done\",\"received_text\":\"\(secret)\"\n"
+        let events = LiveRustMacBridge.decodeNDJSONEvents(malformed)
+        #expect(events.count == 1)
+        if case .failed(let key, _, _, let detail) = events.first {
+            #expect(key == "errorOther")
+            #expect(!detail.contains(secret))
+        } else {
+            Issue.record("expected .failed event for malformed NDJSON, got \(events)")
+        }
+
+        let unknown = "{\"event\":\"unknown_future_event\",\"payload\":\"\(secret)\"}\n"
+        let unknownEvents = LiveRustMacBridge.decodeNDJSONEvents(unknown)
+        #expect(unknownEvents.count == 1)
+        if case .failed(_, _, _, let detail) = unknownEvents.first {
+            #expect(!detail.contains(secret))
+        } else {
+            Issue.record("expected .failed event for unrecognized event type")
+        }
+    }
+
+    @Test("Offer accept and decline actions are single-use and ignore double taps")
+    @MainActor
+    func offerDecisionsAreSingleUse() {
+        let mock = MockSessionBridge()
+        let model = MacAppModel(bridge: mock, preferredLanguages: ["en-US"], numericLocale: "en_US")
+        model.receiveInputCode = "7-harbor-rocket"
+        model.startReceiveConnection()
+        model.applySessionEvent(
+            .offerReady(
+                files: 1,
+                dirs: 0,
+                totalBytes: 512,
+                formattedSize: "512 B",
+                isText: false,
+                headline: "Incoming files",
+                summaryLine: "1 file · 512 B",
+                topLevelNames: ["a.txt"],
+                remainingNames: 0,
+                moreNamesLine: nil,
+                hasHiddenControls: false,
+                verificationWords: ["able", "acid", "aged", "also"],
+                joinedWordsLtr: "\u{2066}able · acid · aged · also\u{2069}"
+            )
+        )
+        model.acceptPendingOffer()
+        if case .transferring = model.phase {
+            // Expected immediate transition out of .offerPending.
+        } else {
+            Issue.record("expected .transferring immediately after acceptPendingOffer, got \(model.phase)")
+        }
+        // Second tap on Accept or Decline must be a no-op and must not fail/cancel.
+        model.acceptPendingOffer()
+        model.declinePendingOffer()
+        #expect(mock.acceptedHandles.count == 1)
+        #expect(mock.declinedHandles.isEmpty)
+        #expect(mock.stoppedHandles.isEmpty)
+        model.stopActiveTransfer()
+
+        // Decline path is also single-use.
+        let declineMock = MockSessionBridge()
+        let declineModel = MacAppModel(bridge: declineMock, preferredLanguages: ["en-US"], numericLocale: "en_US")
+        declineModel.receiveInputCode = "8-harbor-rocket"
+        declineModel.startReceiveConnection()
+        declineModel.applySessionEvent(
+            .offerReady(
+                files: 1,
+                dirs: 0,
+                totalBytes: 12,
+                formattedSize: "12 B",
+                isText: true,
+                headline: "Incoming text",
+                summaryLine: "12 B",
+                topLevelNames: [],
+                remainingNames: 0,
+                moreNamesLine: nil,
+                hasHiddenControls: false,
+                verificationWords: ["able", "acid", "aged", "also"],
+                joinedWordsLtr: "\u{2066}able · acid · aged · also\u{2069}"
+            )
+        )
+        declineModel.declinePendingOffer()
+        #expect(declineModel.phase == .declining)
+        declineModel.declinePendingOffer()
+        declineModel.acceptPendingOffer()
+        #expect(declineMock.declinedHandles.count == 1)
+        #expect(declineMock.acceptedHandles.isEmpty)
+        declineModel.stopActiveTransfer()
+    }
+
+    @Test("Done event distinguishes full success, partial failure, and total verification failure")
+    @MainActor
+    func doneEventHandlesFilesFailed() {
+        let mock = MockSessionBridge()
+        let model = MacAppModel(bridge: mock, preferredLanguages: ["en-US"], numericLocale: "en_US")
+
+        // Partial file transfer: 2 ok, 1 failed -> completed with filesFailed == 1.
+        model.receiveInputCode = "7-harbor-rocket"
+        model.startReceiveConnection()
+        model.applySessionEvent(
+            .done(
+                filesOk: 2,
+                filesFailed: 1,
+                bytes: 4096,
+                formattedBytes: "4 kB",
+                isText: false,
+                savedTo: "/Users/ada/Downloads/TotalDrop",
+                placed: ["a.txt", "b.txt"],
+                receivedText: nil,
+                sanitizedText: nil,
+                textShortened: false,
+                textHadHiddenControls: false
+            )
+        )
+        if case .completed(let summary, let failed, _, _, _, _, _) = model.phase {
+            #expect(failed == 1)
+            #expect(summary.contains("1 failed"))
+        } else {
+            Issue.record("expected partial .completed phase, got \(model.phase)")
+        }
+
+        // All entries failed (including failed single text): must enter .failed, never .completed.
+        model.receiveInputCode = "8-harbor-rocket"
+        model.startReceiveConnection()
+        model.applySessionEvent(
+            .done(
+                filesOk: 0,
+                filesFailed: 1,
+                bytes: 64,
+                formattedBytes: "64 B",
+                isText: true,
+                savedTo: nil,
+                placed: [],
+                receivedText: nil,
+                sanitizedText: nil,
+                textShortened: false,
+                textHadHiddenControls: false
+            )
+        )
+        if case .failed = model.phase {
+            // Expected failure state.
+        } else {
+            Issue.record("expected .failed phase when filesOk == 0 and filesFailed == 1, got \(model.phase)")
+        }
+    }
 }

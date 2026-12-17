@@ -344,8 +344,10 @@ pub fn validate_finder_file_urls(
 
 fn inspect_readable_path(path: &Path) -> Option<(bool, u64)> {
     let metadata = std::fs::symlink_metadata(path).ok()?;
-    if metadata.file_type().is_symlink() {
-        // TotalDrop does not follow symlinks out of a shared selection.
+    let file_type = metadata.file_type();
+    if !file_type.is_file() && !file_type.is_dir() {
+        // Reject symbolic links, FIFOs (named pipes that could block open()),
+        // sockets, and device nodes before attempting to open the path.
         return None;
     }
 
@@ -355,7 +357,9 @@ fn inspect_readable_path(path: &Path) -> Option<(bool, u64)> {
 
         let mut opts = std::fs::OpenOptions::new();
         opts.read(true);
-        opts.custom_flags(libc::O_NOFOLLOW);
+        // `O_NONBLOCK` protects against a TOCTOU swap to a FIFO between
+        // `symlink_metadata` and `open`, ensuring validation never blocks.
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
         let opened = opts.open(path).ok()?;
         let fd_meta = opened.metadata().ok()?;
         if fd_meta.dev() != metadata.dev() || fd_meta.ino() != metadata.ino() {
@@ -373,10 +377,10 @@ fn inspect_readable_path(path: &Path) -> Option<(bool, u64)> {
 
     #[cfg(not(unix))]
     {
-        if metadata.is_dir() {
+        if file_type.is_dir() {
             let _iter = std::fs::read_dir(path).ok()?;
             Some((true, 0))
-        } else if metadata.is_file() {
+        } else if file_type.is_file() {
             let file = std::fs::File::open(path).ok()?;
             let fd_meta = file.metadata().ok()?;
             if !fd_meta.is_file() {
@@ -1108,5 +1112,29 @@ mod tests {
             serde_json::from_str(&bundle.export_swiftui_json()).unwrap();
         assert_eq!(snapshot["locale"], "en");
         assert_eq!(snapshot["isRtl"], false);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn finder_validation_rejects_named_pipe_without_blocking() {
+        let dir =
+            std::env::temp_dir().join(format!("totaldrop-mac-bridge-fifo-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let fifo = dir.join("blocked.pipe");
+        let status = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap();
+        assert!(status.success(), "mkfifo failed");
+
+        let url = format!("file://{}", fifo.to_string_lossy());
+        let bundle = english_bundle();
+        let batch = validate_finder_file_urls(&[url], WindowActivity::Idle, true, &bundle);
+        assert!(batch.accepted.is_empty());
+        assert_eq!(batch.skipped.len(), 1);
+        assert_eq!(batch.skipped[0].1, FinderSkipReason::UnreadableOnDisk);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

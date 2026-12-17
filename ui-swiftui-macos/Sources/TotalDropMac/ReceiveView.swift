@@ -52,10 +52,20 @@ public struct ReceiveView: View {
                         moreNamesLine: moreNamesLine,
                         hasHiddenControls: hasHiddenControls
                     )
+                case .declining:
+                    HStack(spacing: 12) {
+                        ProgressView()
+                        Text(model.t("receiveDecline", fallback: "Declining…"))
+                            .font(.headline)
+                        Spacer()
+                    }
+                    .padding(18)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
                 case .transferring(_, _, let percent, let fractionText, _, let words):
                     receivingCard(percent: percent, fractionText: fractionText, words: words)
                 case .completed(
                     let summaryText,
+                    let filesFailed,
                     let savedFolder,
                     let receivedText,
                     let sanitizedText,
@@ -64,6 +74,7 @@ public struct ReceiveView: View {
                 ):
                     completedCard(
                         summaryText: summaryText,
+                        filesFailed: filesFailed,
                         savedFolder: savedFolder,
                         receivedText: receivedText,
                         sanitizedText: sanitizedText,
@@ -259,6 +270,7 @@ public struct ReceiveView: View {
 
     private func completedCard(
         summaryText: String,
+        filesFailed: Int,
         savedFolder: URL?,
         receivedText: String?,
         sanitizedText: String?,
@@ -267,13 +279,15 @@ public struct ReceiveView: View {
     ) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             Label(
-                receivedText != nil
-                    ? model.t("receiveTextDone", fallback: "Text received and verified")
-                    : model.t("receiveDone", fallback: "Received and verified"),
-                systemImage: "checkmark.seal.fill"
+                filesFailed > 0
+                    ? model.t("errorOther", fallback: "Completed with errors")
+                    : (receivedText != nil
+                        ? model.t("receiveTextDone", fallback: "Text received and verified")
+                        : model.t("receiveDone", fallback: "Received and verified")),
+                systemImage: filesFailed > 0 ? "exclamationmark.triangle.fill" : "checkmark.seal.fill"
             )
             .font(.title3.weight(.semibold))
-            .foregroundStyle(.green)
+            .foregroundStyle(filesFailed > 0 ? .orange : .green)
 
             Text(summaryText)
                 .foregroundStyle(.secondary)
@@ -350,6 +364,12 @@ public struct ReceiveView: View {
     }
 
     private func readQRCode(from imageURL: URL) {
+        let accessed = imageURL.startAccessingSecurityScopedResource()
+        defer {
+            if accessed {
+                imageURL.stopAccessingSecurityScopedResource()
+            }
+        }
         let request = VNDetectBarcodesRequest()
         request.symbologies = [.qr]
         let handler = VNImageRequestHandler(url: imageURL, options: [:])

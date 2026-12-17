@@ -652,13 +652,24 @@ public struct LiveRustMacBridge: MacBridgeProtocol, Sendable {
         preferredLanguages: [String],
         numericLocale: String?
     ) -> UInt64 {
+        let utf8Bytes = Array(text.utf8)
+        guard !utf8Bytes.isEmpty else { return 0 }
         let cfgJSON = encodeJSONString(config)
         let langsJSON = encodeJSONString(preferredLanguages) ?? "[\"en\"]"
-        return text.withCString { textPtr in
-            withOptionalCString(cfgJSON) { cfgPtr in
-                langsJSON.withCString { langsPtr in
-                    withOptionalCString(numericLocale) { numPtr in
-                        totaldrop_mac_session_start_send_text(textPtr, cfgPtr, langsPtr, numPtr)
+        return utf8Bytes.withUnsafeBufferPointer { rawBuf in
+            guard let base = rawBuf.baseAddress else { return UInt64(0) }
+            return base.withMemoryRebound(to: CChar.self, capacity: rawBuf.count) { textPtr in
+                withOptionalCString(cfgJSON) { cfgPtr in
+                    langsJSON.withCString { langsPtr in
+                        withOptionalCString(numericLocale) { numPtr in
+                            totaldrop_mac_session_start_send_text(
+                                textPtr,
+                                UInt64(rawBuf.count),
+                                cfgPtr,
+                                langsPtr,
+                                numPtr
+                            )
+                        }
                     }
                 }
             }
@@ -699,23 +710,51 @@ public struct LiveRustMacBridge: MacBridgeProtocol, Sendable {
     }
 
     public func pollEvents(handle: UInt64) -> [RustSessionEvent] {
-        guard let ndjson = takeRustString(totaldrop_mac_session_poll_events_ndjson(handle)),
-              !ndjson.isEmpty
-        else {
+        guard let ndjson = takeRustString(totaldrop_mac_session_poll_events_ndjson(handle)) else {
+            return [Self.makeDecodeFailureEvent(reason: "FFI returned a null event stream pointer.")]
+        }
+        if ndjson.isEmpty {
             return []
         }
+        return Self.decodeNDJSONEvents(ndjson)
+    }
+
+    /// Decodes an NDJSON chunk from `totaldrop_mac_session_poll_events_ndjson`.
+    /// Any malformed line or unrecognized event emits a terminal `.failed` event
+    /// (without logging raw payload contents) so the UI never stalls in progress.
+    public static func decodeNDJSONEvents(_ ndjson: String) -> [RustSessionEvent] {
         let decoder = JSONDecoder()
         var events: [RustSessionEvent] = []
-        for line in ndjson.split(separator: "\n") {
+        for line in ndjson.split(separator: "\n", omittingEmptySubsequences: false) {
             let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty, let data = trimmed.data(using: .utf8) else { continue }
-            if let raw = try? decoder.decode(RawSessionEventEnvelope.self, from: data),
-               let ev = raw.toEvent()
-            {
-                events.append(ev)
+            if trimmed.isEmpty { continue }
+            guard let data = trimmed.data(using: .utf8) else {
+                events.append(makeDecodeFailureEvent(reason: "Event line was not valid UTF-8."))
+                break
+            }
+            do {
+                let raw = try decoder.decode(RawSessionEventEnvelope.self, from: data)
+                if let ev = raw.toEvent() {
+                    events.append(ev)
+                } else {
+                    events.append(makeDecodeFailureEvent(reason: "Unrecognized Rust FFI session event type."))
+                    break
+                }
+            } catch {
+                events.append(makeDecodeFailureEvent(reason: "Failed to decode Rust FFI session event JSON."))
+                break
             }
         }
         return events
+    }
+
+    private static func makeDecodeFailureEvent(reason: String) -> RustSessionEvent {
+        .failed(
+            headlineKey: "errorOther",
+            headline: "Something went wrong",
+            cause: nil,
+            technicalDetail: reason
+        )
     }
 
     public func destroySession(handle: UInt64) -> Int32 {
