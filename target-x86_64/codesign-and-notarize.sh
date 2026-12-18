@@ -11,7 +11,19 @@ ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
 notarize_and_staple() {
   local artifact_path="$1"
-  if [[ -z "${artifact_path}" || -z "${APPLE_ASC_KEY_ID:-}" || -z "${APPLE_ASC_ISSUER_ID:-}" || -z "${APPLE_ASC_KEY_PATH:-}" ]]; then
+  local require_creds="${2:-0}"
+  if [[ -z "${artifact_path}" ]]; then
+    if [[ "${require_creds}" == "1" ]]; then
+      echo "error: --notarize-only requires an artifact path" >&2
+      exit 1
+    fi
+    return 0
+  fi
+  if [[ -z "${APPLE_ASC_KEY_ID:-}" || -z "${APPLE_ASC_ISSUER_ID:-}" || -z "${APPLE_ASC_KEY_PATH:-}" ]]; then
+    if [[ "${require_creds}" == "1" ]]; then
+      echo "error: --notarize-only requires APPLE_ASC_KEY_ID, APPLE_ASC_ISSUER_ID, and APPLE_ASC_KEY_PATH" >&2
+      exit 1
+    fi
     return 0
   fi
   echo "==> [x86_64] Submitting ${artifact_path} to Apple Notary Service"
@@ -34,7 +46,7 @@ notarize_and_staple() {
 
 if [[ "${1:-}" == "--notarize-only" ]]; then
   ARTIFACT_ONLY="${2:?usage: codesign-and-notarize.sh --notarize-only <dmg-or-pkg>}"
-  notarize_and_staple "${ARTIFACT_ONLY}"
+  notarize_and_staple "${ARTIFACT_ONLY}" 1
   exit 0
 fi
 

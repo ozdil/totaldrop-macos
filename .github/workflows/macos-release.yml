@@ -34,15 +34,16 @@ concurrency:
   cancel-in-progress: "${{ !startsWith(github.ref, 'refs/tags/') }}"
 
 jobs:
-  release:
-    name: Build, Sign, Notarize & Package macOS Release (macos-15)
+  build:
+    name: Build Unsigned macOS App Bundles (macos-15, zero secrets)
     runs-on: macos-15
-    timeout-minutes: 90
-    environment: macos-release
+    timeout-minutes: 60
     permissions:
       contents: read
-      id-token: write
-      attestations: write
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      build_number: ${{ steps.meta.outputs.build_number }}
+      unsigned_tar_sha256: ${{ steps.bundle.outputs.unsigned_tar_sha256 }}
     env:
       MACOSX_DEPLOYMENT_TARGET: "15.0"
       SOURCE_DATE_EPOCH: "1760000000"
@@ -94,6 +95,101 @@ jobs:
         run: |
           rustup show active-toolchain || rustup toolchain install
           rustup target add aarch64-apple-darwin x86_64-apple-darwin
+
+      - name: Build unsigned arm64, x86_64, and universal TotalDrop.app bundles
+        id: bundle
+        shell: bash
+        env:
+          TOTALDROP_VERSION: ${{ steps.meta.outputs.version }}
+          TOTALDROP_BUILD_NUMBER: ${{ steps.meta.outputs.build_number }}
+        run: |
+          set -euo pipefail
+          ./target-arm64/build.sh
+          BUILD_UNIVERSAL=1 ./target-x86_64/build.sh
+
+          ARCHIVE_PATH="${RUNNER_TEMP}/totaldrop-unsigned-bundles.tar"
+          tar -cf "${ARCHIVE_PATH}" -C dist \
+            arm64/TotalDrop.app \
+            x86_64/TotalDrop.app \
+            universal/TotalDrop.app
+          TAR_SHA256="$(shasum -a 256 "${ARCHIVE_PATH}" | awk '{print $1}')"
+          echo "unsigned_tar_sha256=${TAR_SHA256}" >>"${GITHUB_OUTPUT}"
+
+      - name: Upload unsigned macOS bundles to signing job
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: totaldrop-macos-unsigned-${{ steps.meta.outputs.version }}
+          path: ${{ runner.temp }}/totaldrop-unsigned-bundles.tar
+          retention-days: 1
+          if-no-files-found: error
+
+  sign-and-notarize:
+    name: Sign, Notarize, Package & Attest macOS Release (macos-15)
+    needs: build
+    runs-on: macos-15
+    timeout-minutes: 60
+    environment: macos-release
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "15.0"
+      SOURCE_DATE_EPOCH: "1760000000"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Re-verify release ref, main ancestry, and version parity
+        shell: bash
+        env:
+          EXPECTED_VERSION: ${{ needs.build.outputs.version }}
+          EXPECTED_BUILD_NUMBER: ${{ needs.build.outputs.build_number }}
+        run: |
+          set -euo pipefail
+          python3 tools/check-versions.py
+          python3 tools/render-homebrew-cask.py --check
+
+          if [[ "${GITHUB_REF}" == refs/tags/macos-v* ]]; then
+            TAG_NAME="${GITHUB_REF#refs/tags/}"
+            if [[ "${TAG_NAME}" != "macos-v${EXPECTED_VERSION}" ]]; then
+              echo "::error::Release tag ${TAG_NAME} does not match expected macos-v${EXPECTED_VERSION}."
+              exit 1
+            fi
+          elif [[ "${GITHUB_REF}" != "refs/heads/main" ]]; then
+            echo "::error::Refusing to sign from ${GITHUB_REF}; only refs/heads/main or macos-v* tags are permitted."
+            exit 1
+          fi
+
+          git fetch origin main --depth=200
+          if ! git merge-base --is-ancestor "${GITHUB_SHA}" origin/main; then
+            echo "::error::Refusing to sign commit ${GITHUB_SHA} because it is not an ancestor of origin/main."
+            exit 1
+          fi
+
+      - name: Download and verify unsigned macOS app bundles
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: totaldrop-macos-unsigned-${{ needs.build.outputs.version }}
+          path: ${{ runner.temp }}/unsigned-in
+
+      - name: Verify SHA-256 and unpack unsigned bundles
+        shell: bash
+        env:
+          EXPECTED_TAR_SHA256: ${{ needs.build.outputs.unsigned_tar_sha256 }}
+        run: |
+          set -euo pipefail
+          ARCHIVE_PATH="${RUNNER_TEMP}/unsigned-in/totaldrop-unsigned-bundles.tar"
+          ACTUAL_SHA256="$(shasum -a 256 "${ARCHIVE_PATH}" | awk '{print $1}')"
+          if [[ "${ACTUAL_SHA256}" != "${EXPECTED_TAR_SHA256}" ]]; then
+            echo "::error::Unsigned bundle archive SHA-256 mismatch (expected ${EXPECTED_TAR_SHA256}, got ${ACTUAL_SHA256})."
+            exit 1
+          fi
+          rm -rf dist
+          mkdir -p dist
+          tar -xf "${ARCHIVE_PATH}" -C dist
 
       - name: Configure ephemeral Apple Developer ID keychain and Notary API key (when secrets are present)
         id: signing
@@ -177,11 +273,11 @@ jobs:
             echo "notarized=false" >>"${GITHUB_OUTPUT}"
           fi
 
-      - name: Build, sign, package & verify arm64, x86_64, and universal installers
+      - name: Sign, package, notarize & verify arm64, x86_64, and universal installers
         shell: bash
         env:
-          TOTALDROP_VERSION: ${{ steps.meta.outputs.version }}
-          TOTALDROP_BUILD_NUMBER: ${{ steps.meta.outputs.build_number }}
+          TOTALDROP_VERSION: ${{ needs.build.outputs.version }}
+          TOTALDROP_BUILD_NUMBER: ${{ needs.build.outputs.build_number }}
           NOTARIZED: ${{ steps.signing.outputs.notarized }}
           REQUIRE_NOTARIZATION: ${{ inputs.require_notarization || false }}
           APPLE_DEVELOPER_ID_APPLICATION: ${{ secrets.APPLE_DEVELOPER_ID_APPLICATION }}
@@ -194,12 +290,10 @@ jobs:
           RELEASE_DIR="${RUNNER_TEMP}/macos-release-dist"
           mkdir -p "${RELEASE_DIR}/Casks"
 
-          ./target-arm64/build.sh
           ./target-arm64/codesign-and-notarize.sh dist/arm64/TotalDrop.app
           ./target-arm64/create-dmg.sh dist/arm64 dist/arm64/TotalDrop.app
           ./target-arm64/create-pkg.sh dist/arm64 dist/arm64/TotalDrop.app
 
-          BUILD_UNIVERSAL=1 ./target-x86_64/build.sh
           ./target-x86_64/codesign-and-notarize.sh dist/x86_64/TotalDrop.app
           ./target-x86_64/create-dmg.sh dist/x86_64 dist/x86_64/TotalDrop.app
           ./target-x86_64/create-pkg.sh dist/x86_64 dist/x86_64/TotalDrop.app
@@ -270,10 +364,10 @@ jobs:
       - name: Upload macOS release installers, Homebrew Casks & SHA256SUMS
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: totaldrop-macos-release-${{ steps.meta.outputs.version }}
+          name: totaldrop-macos-release-${{ needs.build.outputs.version }}
           path: |
-            ${{ runner.temp }}/macos-release-dist/TotalDrop-${{ steps.meta.outputs.version }}-*.dmg
-            ${{ runner.temp }}/macos-release-dist/TotalDrop-${{ steps.meta.outputs.version }}-*.pkg
+            ${{ runner.temp }}/macos-release-dist/TotalDrop-${{ needs.build.outputs.version }}-*.dmg
+            ${{ runner.temp }}/macos-release-dist/TotalDrop-${{ needs.build.outputs.version }}-*.pkg
             ${{ runner.temp }}/macos-release-dist/Casks/*.rb
             ${{ runner.temp }}/macos-release-dist/SHA256SUMS
           if-no-files-found: error
@@ -283,9 +377,9 @@ jobs:
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: |
-            ${{ runner.temp }}/macos-release-dist/TotalDrop-${{ steps.meta.outputs.version }}-arm64.dmg
-            ${{ runner.temp }}/macos-release-dist/TotalDrop-${{ steps.meta.outputs.version }}-arm64.pkg
-            ${{ runner.temp }}/macos-release-dist/TotalDrop-${{ steps.meta.outputs.version }}-x86_64.dmg
-            ${{ runner.temp }}/macos-release-dist/TotalDrop-${{ steps.meta.outputs.version }}-x86_64.pkg
-            ${{ runner.temp }}/macos-release-dist/TotalDrop-${{ steps.meta.outputs.version }}-universal.dmg
-            ${{ runner.temp }}/macos-release-dist/TotalDrop-${{ steps.meta.outputs.version }}-universal.pkg
+            ${{ runner.temp }}/macos-release-dist/TotalDrop-${{ needs.build.outputs.version }}-arm64.dmg
+            ${{ runner.temp }}/macos-release-dist/TotalDrop-${{ needs.build.outputs.version }}-arm64.pkg
+            ${{ runner.temp }}/macos-release-dist/TotalDrop-${{ needs.build.outputs.version }}-x86_64.dmg
+            ${{ runner.temp }}/macos-release-dist/TotalDrop-${{ needs.build.outputs.version }}-x86_64.pkg
+            ${{ runner.temp }}/macos-release-dist/TotalDrop-${{ needs.build.outputs.version }}-universal.dmg
+            ${{ runner.temp }}/macos-release-dist/TotalDrop-${{ needs.build.outputs.version }}-universal.pkg
