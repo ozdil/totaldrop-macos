@@ -81,6 +81,15 @@ if expected_bundle_id == "app.totaldrop.mac.FinderShareExtension":
         "com.apple.developer.team-identifier",
     }
     out_ent = {k: v for k, v in out_ent.items() if k in allowed_ext_keys}
+elif out_ent.get("com.apple.developer.associated-domains"):
+    req_domains = [str(d) for d in out_ent["com.apple.developer.associated-domains"]]
+    prof_domains = [str(d) for d in (ent.get("com.apple.developer.associated-domains") or [])]
+    if "*" not in prof_domains:
+        missing = [d for d in req_domains if d not in prof_domains]
+        if missing:
+            raise SystemExit(
+                f"error: provisioning profile {profile_path} does not authorize associated-domains {missing!r} (got {prof_domains!r})"
+            )
 
 with Path(out_ent_path).open("wb") as fh:
     plistlib.dump(out_ent, fh, fmt=plistlib.FMT_XML)

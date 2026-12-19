@@ -192,16 +192,51 @@ impl MacSessionEvent {
         }
     }
 
-    fn queue_overflow_failed() -> Self {
+    fn queue_overflow_failed(headline: &str) -> Self {
         Self::Failed {
             headline_key: "errorOther".to_owned(),
-            headline: "Transfer stopped because the event queue overflowed.".to_owned(),
+            headline: headline.to_owned(),
             cause: None,
             technical_detail: format!(
                 "session event queue exceeded {MAX_QUEUED_EVENTS} non-progress events without polling"
             ),
         }
     }
+
+    fn task_panicked_failed(bundle: &MacLocalizationBundle) -> Self {
+        Self::Failed {
+            headline_key: "errorOther".to_owned(),
+            headline: bundle.text("errorOther"),
+            cause: None,
+            technical_detail: "internal transfer task panicked".to_owned(),
+        }
+    }
+}
+
+struct AbortOnDrop(tokio::task::AbortHandle);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+fn spawn_monitored_session<F>(entry: &Arc<SessionEntry>, bundle: Arc<MacLocalizationBundle>, fut: F)
+where
+    F: std::future::Future<Output = ()> + Send + 'static,
+{
+    let inner = RUNTIME.spawn(fut);
+    let watch_entry = Arc::clone(entry);
+    let monitor = RUNTIME.spawn(async move {
+        let _abort_guard = AbortOnDrop(inner.abort_handle());
+        if let Err(join_err) = inner.await
+            && join_err.is_panic()
+        {
+            watch_entry.clear_pending_decision();
+            watch_entry.push_event(MacSessionEvent::task_panicked_failed(&bundle));
+        }
+    });
+    *lock_recover(&entry.task) = Some(monitor);
 }
 
 struct EventQueue {
@@ -211,6 +246,7 @@ struct EventQueue {
 
 struct SessionEntry {
     stop: MacStopHandle,
+    error_other_headline: String,
     events: Mutex<EventQueue>,
     pending_decision: Mutex<Option<oneshot::Sender<OfferDecision>>>,
     pending_is_text: Mutex<Option<bool>>,
@@ -218,9 +254,10 @@ struct SessionEntry {
 }
 
 impl SessionEntry {
-    fn new() -> Arc<Self> {
+    fn new(error_other_headline: String) -> Arc<Self> {
         Arc::new(Self {
             stop: MacStopHandle::new(),
+            error_other_headline,
             events: Mutex::new(EventQueue {
                 items: VecDeque::new(),
                 overflowed: false,
@@ -263,7 +300,9 @@ impl SessionEntry {
                     queue.items.clear();
                     queue
                         .items
-                        .push_back(MacSessionEvent::queue_overflow_failed());
+                        .push_back(MacSessionEvent::queue_overflow_failed(
+                            &self.error_other_headline,
+                        ));
                     overflow_triggered = true;
                 }
                 if !overflow_triggered {
@@ -373,13 +412,13 @@ pub(crate) fn start_send_files(
     config: MacTransferConfig,
     bundle: MacLocalizationBundle,
 ) -> u64 {
-    let entry = SessionEntry::new();
+    let entry = SessionEntry::new(bundle.text("errorOther"));
     let handle = register_session(Arc::clone(&entry));
     let bundle = Arc::new(bundle);
     let task_entry = Arc::clone(&entry);
     let task_bundle = Arc::clone(&bundle);
 
-    let join = RUNTIME.spawn(async move {
+    spawn_monitored_session(&entry, bundle, async move {
         let prepared = match prepare_macos_file_send(&config, &paths, &task_entry.stop).await {
             Ok(p) => p,
             Err(err) => {
@@ -389,8 +428,6 @@ pub(crate) fn start_send_files(
         };
         run_prepared_send(prepared, false, task_entry, task_bundle).await;
     });
-
-    *lock_recover(&entry.task) = Some(join);
     handle
 }
 
@@ -399,13 +436,13 @@ pub(crate) fn start_send_text(
     config: MacTransferConfig,
     bundle: MacLocalizationBundle,
 ) -> u64 {
-    let entry = SessionEntry::new();
+    let entry = SessionEntry::new(bundle.text("errorOther"));
     let handle = register_session(Arc::clone(&entry));
     let bundle = Arc::new(bundle);
     let task_entry = Arc::clone(&entry);
     let task_bundle = Arc::clone(&bundle);
 
-    let join = RUNTIME.spawn(async move {
+    spawn_monitored_session(&entry, bundle, async move {
         if task_entry.stop.is_cancelled() {
             task_entry.push_event(MacSessionEvent::from_core_error(
                 &CoreError::Stopped,
@@ -429,8 +466,6 @@ pub(crate) fn start_send_text(
         };
         run_prepared_send(prepared, true, task_entry, task_bundle).await;
     });
-
-    *lock_recover(&entry.task) = Some(join);
     handle
 }
 
@@ -498,13 +533,13 @@ pub(crate) fn start_receive(
     config: MacTransferConfig,
     bundle: MacLocalizationBundle,
 ) -> u64 {
-    let entry = SessionEntry::new();
+    let entry = SessionEntry::new(bundle.text("errorOther"));
     let handle = register_session(Arc::clone(&entry));
     let bundle = Arc::new(bundle);
     let task_entry = Arc::clone(&entry);
     let task_bundle = Arc::clone(&bundle);
 
-    let join = RUNTIME.spawn(async move {
+    spawn_monitored_session(&entry, bundle, async move {
         let offer = match connect_macos_receive(&config, &code_or_link, &task_entry.stop).await {
             Ok(o) => o,
             Err(err) => {
@@ -703,8 +738,6 @@ pub(crate) fn start_receive(
             }
         }
     });
-
-    *lock_recover(&entry.task) = Some(join);
     handle
 }
 
@@ -816,7 +849,7 @@ mod tests {
 
     #[test]
     fn poisoned_events_mutex_recovers_instead_of_dropping_events() {
-        let entry = SessionEntry::new();
+        let entry = SessionEntry::new("localized other error".to_owned());
         let entry_clone = Arc::clone(&entry);
         let _ = std::thread::spawn(move || {
             let _guard = entry_clone.events.lock().unwrap();
@@ -832,7 +865,7 @@ mod tests {
 
     #[test]
     fn non_progress_queue_overflow_fails_closed_and_cancels_session() {
-        let entry = SessionEntry::new();
+        let entry = SessionEntry::new("localized other error".to_owned());
         for i in 0..MAX_QUEUED_EVENTS {
             entry.push_event(waiting_event(i));
         }
@@ -848,6 +881,7 @@ mod tests {
         assert_eq!(lines.len(), 1);
         let v: serde_json::Value = serde_json::from_str(lines[0]).unwrap();
         assert_eq!(v["event"], "failed");
+        assert_eq!(v["headline"], "localized other error");
         assert!(
             v["technical_detail"]
                 .as_str()
@@ -857,7 +891,7 @@ mod tests {
 
     #[test]
     fn progress_tick_does_not_evict_non_progress_events_at_capacity() {
-        let entry = SessionEntry::new();
+        let entry = SessionEntry::new("localized other error".to_owned());
         for i in 0..MAX_QUEUED_EVENTS {
             entry.push_event(waiting_event(i));
         }
@@ -866,5 +900,38 @@ mod tests {
         let ndjson = entry.drain_ndjson();
         assert_eq!(ndjson.lines().count(), MAX_QUEUED_EVENTS);
         assert!(ndjson.contains("waiting-0"));
+    }
+
+    #[test]
+    fn spawned_session_panic_pushes_terminal_failed_event() {
+        let bundle = Arc::new(MacLocalizationBundle::from_macos_preferences(
+            &["en".to_owned()],
+            None,
+        ));
+        let expected_headline = bundle.text("errorOther");
+        let entry = SessionEntry::new(expected_headline.clone());
+        let handle = register_session(Arc::clone(&entry));
+
+        spawn_monitored_session(&entry, Arc::clone(&bundle), async move {
+            panic!("simulated background task panic");
+        });
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let ndjson = loop {
+            let drained = entry.drain_ndjson();
+            if !drained.is_empty() {
+                break drained;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for terminal failed event after task panic"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        let _ = destroy_session(handle);
+        let v: serde_json::Value = serde_json::from_str(ndjson.trim()).unwrap();
+        assert_eq!(v["event"], "failed");
+        assert_eq!(v["headline"], expected_headline);
+        assert_eq!(v["technical_detail"], "internal transfer task panicked");
     }
 }

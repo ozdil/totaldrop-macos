@@ -256,18 +256,48 @@ public final class MacAppModel {
         }
     }
 
-    /// Consumes URLs handed off by `FinderShareExtension` through the shared App Group.
+    /// Consumes URLs (preferring security-scoped bookmarks) handed off by
+    /// `FinderShareExtension` through the shared App Group.
     public func ingestPendingFinderShareHandoff() {
-        guard let defaults = UserDefaults(suiteName: "group.app.totaldrop.mac"),
-              let rawStrings = defaults.stringArray(forKey: "pendingFinderShareURLs"),
-              !rawStrings.isEmpty
-        else {
+        guard let defaults = UserDefaults(suiteName: "group.app.totaldrop.mac") else {
             return
         }
+        let bookmarks = defaults.array(forKey: "pendingFinderShareBookmarks") as? [Data]
+        let rawStrings = defaults.stringArray(forKey: "pendingFinderShareURLs")
+        guard (bookmarks?.isEmpty == false) || (rawStrings?.isEmpty == false) else {
+            return
+        }
+        defaults.removeObject(forKey: "pendingFinderShareBookmarks")
         defaults.removeObject(forKey: "pendingFinderShareURLs")
         defaults.removeObject(forKey: "pendingFinderSkippedCount")
-        let urls = rawStrings.compactMap(URL.init(string:))
-        addSharedFileURLs(urls, verifyOnDisk: true)
+
+        if let bookmarks, !bookmarks.isEmpty {
+            let resolved = bookmarks.compactMap { data -> URL? in
+                var stale = false
+                if let url = try? URL(
+                    resolvingBookmarkData: data,
+                    options: [.withSecurityScope, .withoutUI],
+                    relativeTo: nil,
+                    bookmarkDataIsStale: &stale
+                ) {
+                    return url
+                }
+                return try? URL(
+                    resolvingBookmarkData: data,
+                    options: [.withoutUI],
+                    relativeTo: nil,
+                    bookmarkDataIsStale: &stale
+                )
+            }
+            if !resolved.isEmpty {
+                addSharedFileURLs(resolved, verifyOnDisk: true, securityScoped: true)
+                return
+            }
+        }
+        if let rawStrings, !rawStrings.isEmpty {
+            let urls = rawStrings.compactMap(URL.init(string:))
+            addSharedFileURLs(urls, verifyOnDisk: true)
+        }
     }
 
     /// Extracts a normalized transfer code from Universal Links, custom URLs,
@@ -508,6 +538,11 @@ public final class MacAppModel {
         }
     }
 
+    /// Whether bounded stop-notice teardown tasks are still running.
+    public var hasPendingTeardowns: Bool {
+        !pendingTeardownTasks.isEmpty
+    }
+
     /// Awaits all in-flight bounded stop-notice teardown tasks (used on graceful quit and tests).
     public func awaitPendingTeardowns() async {
         let tasks = pendingTeardownTasks
@@ -700,8 +735,29 @@ public final class MacAppModel {
     }
 }
 
+@MainActor
+final class TotalDropTerminationDelegate: NSObject, NSApplicationDelegate {
+    weak var model: MacAppModel?
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let model else {
+            return .terminateNow
+        }
+        model.stopActiveTransfer()
+        guard model.hasPendingTeardowns else {
+            return .terminateNow
+        }
+        Task { @MainActor in
+            await model.awaitPendingTeardowns()
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
+    }
+}
+
 @main
 struct TotalDropMacApp: App {
+    @NSApplicationDelegateAdaptor(TotalDropTerminationDelegate.self) private var appDelegate
     @State private var model = MacAppModel()
 
     var body: some Scene {
@@ -709,6 +765,9 @@ struct TotalDropMacApp: App {
             MacRootWindowView(model: model)
                 .environment(\.layoutDirection, model.layoutDirection)
                 .frame(minWidth: 640, minHeight: 460)
+                .onAppear {
+                    appDelegate.model = model
+                }
                 .onOpenURL { url in
                     model.handleIncomingURL(url)
                 }
@@ -725,7 +784,7 @@ struct TotalDropMacApp: App {
             model.menuBarStatusTitle,
             systemImage: model.phase.isBusy ? "arrow.up.arrow.down.circle.fill" : "arrow.up.arrow.down.circle"
         ) {
-            MacMenuBarContent(model: model)
+            MacMenuBarContent(model: model, appDelegate: appDelegate)
         }
 
         Settings {
@@ -786,6 +845,7 @@ struct MacRootWindowView: View {
 
 struct MacMenuBarContent: View {
     @Bindable var model: MacAppModel
+    let appDelegate: TotalDropTerminationDelegate
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
@@ -837,7 +897,7 @@ struct MacMenuBarContent: View {
         }
         Divider()
         Button("Quit TotalDrop") {
-            model.stopActiveTransfer()
+            appDelegate.model = model
             NSApplication.shared.terminate(nil)
         }
         .keyboardShortcut("q")
