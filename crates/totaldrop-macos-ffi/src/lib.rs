@@ -952,6 +952,14 @@ pub extern "C" fn totaldrop_mac_session_destroy(handle: u64) -> i32 {
     guard_ffi_i32(|| sessions::destroy_session(handle))
 }
 
+/// Polls whether background teardown cleanup for `handle` has completed.
+/// Returns `1` when complete, `0` while still running (aborting the inner task
+/// immediately when `force_abort` is true), or `FFI_ERR_INVALID_HANDLE` if `handle == 0`.
+#[unsafe(no_mangle)]
+pub extern "C" fn totaldrop_mac_session_poll_destroy(handle: u64, force_abort: bool) -> i32 {
+    guard_ffi_i32(|| sessions::poll_destroy_session(handle, force_abort))
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(

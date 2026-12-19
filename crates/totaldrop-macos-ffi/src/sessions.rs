@@ -54,6 +54,9 @@ static NEXT_SESSION_ID: AtomicU64 = AtomicU64::new(1);
 static SESSIONS: LazyLock<Mutex<HashMap<u64, Arc<SessionEntry>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
+static DESTROYING: LazyLock<Mutex<HashMap<u64, tokio::task::AbortHandle>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
 /// JSON-deserializable network and transfer config allowing omitted optional
 /// fields to inherit [`MacTransferConfig::default`] while preserving explicit
 /// empty strings (such as `"relay": ""`, `"stun": ""` in loopback tests).
@@ -226,9 +229,11 @@ where
     F: std::future::Future<Output = ()> + Send + 'static,
 {
     let inner = RUNTIME.spawn(fut);
+    let inner_abort = inner.abort_handle();
+    let abort_guard = AbortOnDrop(inner_abort.clone());
     let watch_entry = Arc::clone(entry);
     let monitor = RUNTIME.spawn(async move {
-        let _abort_guard = AbortOnDrop(inner.abort_handle());
+        let _abort_guard = abort_guard;
         if let Err(join_err) = inner.await
             && join_err.is_panic()
         {
@@ -236,7 +241,7 @@ where
             watch_entry.push_event(MacSessionEvent::task_panicked_failed(&bundle));
         }
     });
-    *lock_recover(&entry.task) = Some(monitor);
+    *lock_recover(&entry.task) = Some((monitor, inner_abort));
 }
 
 struct EventQueue {
@@ -250,7 +255,7 @@ struct SessionEntry {
     events: Mutex<EventQueue>,
     pending_decision: Mutex<Option<oneshot::Sender<OfferDecision>>>,
     pending_is_text: Mutex<Option<bool>>,
-    task: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    task: Mutex<Option<(tokio::task::JoinHandle<()>, tokio::task::AbortHandle)>>,
 }
 
 impl SessionEntry {
@@ -802,19 +807,38 @@ pub(crate) fn destroy_session(handle: u64) -> i32 {
     };
     entry.stop.cancel();
     entry.clear_pending_decision();
-    if let Some(mut join) = lock_recover(&entry.task).take()
+    if let Some((mut join, inner_abort)) = lock_recover(&entry.task).take()
         && !join.is_finished()
     {
+        lock_recover(&DESTROYING).insert(handle, inner_abort.clone());
         RUNTIME.spawn(async move {
             if tokio::time::timeout(STOP_NOTICE_GRACE, &mut join)
                 .await
                 .is_err()
             {
-                join.abort();
+                inner_abort.abort();
+                let _ = (&mut join).await;
             }
+            lock_recover(&DESTROYING).remove(&handle);
         });
     }
     FFI_OK
+}
+
+pub(crate) fn poll_destroy_session(handle: u64, force_abort: bool) -> i32 {
+    if handle == 0 {
+        return FFI_ERR_INVALID_HANDLE;
+    }
+    let maybe_abort = lock_recover(&DESTROYING).get(&handle).cloned();
+    match maybe_abort {
+        Some(abort_handle) => {
+            if force_abort {
+                abort_handle.abort();
+            }
+            0
+        }
+        None => 1,
+    }
 }
 
 #[cfg(test)]
@@ -933,5 +957,67 @@ mod tests {
         assert_eq!(v["event"], "failed");
         assert_eq!(v["headline"], expected_headline);
         assert_eq!(v["technical_detail"], "internal transfer task panicked");
+    }
+
+    #[test]
+    fn abort_guard_aborts_inner_when_monitor_dropped_before_poll() {
+        let dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        struct FlagOnDrop(Arc<std::sync::atomic::AtomicBool>);
+        impl Drop for FlagOnDrop {
+            fn drop(&mut self) {
+                self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+        let flag = FlagOnDrop(Arc::clone(&dropped));
+        let inner = RUNTIME.spawn(async move {
+            let _flag = flag;
+            std::future::pending::<()>().await;
+        });
+        let inner_abort = inner.abort_handle();
+        let abort_guard = AbortOnDrop(inner_abort);
+        drop(abort_guard);
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while !dropped.load(std::sync::atomic::Ordering::SeqCst) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "inner task was not aborted when AbortOnDrop dropped"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn poll_destroy_tracks_and_force_aborts_running_session_cleanup() {
+        assert_eq!(poll_destroy_session(0, false), FFI_ERR_INVALID_HANDLE);
+        let bundle = Arc::new(MacLocalizationBundle::from_macos_preferences(
+            &["en".to_owned()],
+            None,
+        ));
+        let entry = SessionEntry::new(bundle.text("errorOther"));
+        let handle = register_session(Arc::clone(&entry));
+        let cleaned = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        struct CleanFlag(Arc<std::sync::atomic::AtomicBool>);
+        impl Drop for CleanFlag {
+            fn drop(&mut self) {
+                self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+        let clean_flag = CleanFlag(Arc::clone(&cleaned));
+        spawn_monitored_session(&entry, bundle, async move {
+            let _clean_flag = clean_flag;
+            std::future::pending::<()>().await;
+        });
+        assert_eq!(destroy_session(handle), FFI_OK);
+        assert_eq!(poll_destroy_session(handle, true), 0);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while poll_destroy_session(handle, true) == 0 {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for poll_destroy_session to report completion"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(cleaned.load(std::sync::atomic::Ordering::SeqCst));
     }
 }

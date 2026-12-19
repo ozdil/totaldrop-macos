@@ -182,6 +182,14 @@ char *totaldrop_mac_session_poll_events_ndjson(uint64_t handle);
  */
 int32_t totaldrop_mac_session_destroy(uint64_t handle);
 
+/**
+ * Polls whether background teardown cleanup for `handle` has completed.
+ * Returns `1` when no teardown is pending, `0` while still running (aborting
+ * the inner task immediately when `force_abort` is true), or a negative
+ * `FFI_ERR_*` status code when `handle == 0`.
+ */
+int32_t totaldrop_mac_session_poll_destroy(uint64_t handle, bool force_abort);
+
 #ifdef __cplusplus
 }
 #endif

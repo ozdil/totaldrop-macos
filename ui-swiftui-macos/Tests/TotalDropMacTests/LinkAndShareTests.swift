@@ -160,6 +160,21 @@ final class MockSessionBridge: MacBridgeProtocol, @unchecked Sendable {
             return 0
         }
     }
+
+    var destroyPollRemaining: [UInt64: Int] = [:]
+    var pollDestroyForceFlags: [Bool] = []
+
+    func pollDestroySession(handle: UInt64, forceAbort: Bool) -> Int32 {
+        lock.withLock {
+            pollDestroyForceFlags.append(forceAbort)
+            let rem = destroyPollRemaining[handle] ?? 0
+            if rem > 0 {
+                destroyPollRemaining[handle] = rem - 1
+                return 0
+            }
+            return 1
+        }
+    }
 }
 
 @Suite("TotalDropMac Rust FFI, Link, Finder & Session Tests")
@@ -402,6 +417,27 @@ struct LinkAndShareTests {
         ]
         await model.awaitPendingTeardowns()
         #expect(mock.destroyedHandles == [100])
+        #expect(mock.pollDestroyForceFlags == [false])
+    }
+
+    @Test("stopActiveTransfer waits for pollDestroySession and force-aborts on timeout path")
+    @MainActor
+    func stopActiveTransferWaitsForPollDestroyAndForceAbortsOnTimeout() async {
+        let mock = MockSessionBridge()
+        mock.destroyPollRemaining[100] = 2
+        let model = MacAppModel(
+            bridge: mock,
+            preferredLanguages: ["en-US"],
+            numericLocale: "en_US",
+            stopNoticeGraceDuration: .milliseconds(60)
+        )
+        model.receiveInputCode = "7-harbor-rocket"
+        model.startReceiveConnection()
+
+        model.stopActiveTransfer()
+        await model.awaitPendingTeardowns()
+        #expect(mock.destroyedHandles == [100])
+        #expect(mock.pollDestroyForceFlags == [true, true, true])
     }
 
     @Test("Default relay URL matches core /v0/relay path")

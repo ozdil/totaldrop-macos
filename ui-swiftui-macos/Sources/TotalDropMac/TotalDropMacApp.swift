@@ -517,6 +517,7 @@ public final class MacAppModel {
             let grace = stopNoticeGraceDuration
             let teardown = Task { @MainActor in
                 let deadline = ContinuousClock.now + grace
+                var sawTerminal = false
                 while ContinuousClock.now < deadline {
                     let events = bridgeRef.pollEvents(handle: handle)
                     let finished = events.contains { event in
@@ -528,11 +529,24 @@ public final class MacAppModel {
                         }
                     }
                     if finished {
+                        sawTerminal = true
                         break
                     }
                     try? await Task.sleep(for: .milliseconds(25))
                 }
                 _ = bridgeRef.destroySession(handle: handle)
+                let cleanupDeadline = ContinuousClock.now + grace
+                var forced = !sawTerminal
+                while bridgeRef.pollDestroySession(handle: handle, forceAbort: forced) == 0 {
+                    if ContinuousClock.now >= cleanupDeadline {
+                        if !forced {
+                            forced = true
+                            _ = bridgeRef.pollDestroySession(handle: handle, forceAbort: true)
+                        }
+                        break
+                    }
+                    try? await Task.sleep(for: .milliseconds(15))
+                }
             }
             pendingTeardownTasks.append(teardown)
         }

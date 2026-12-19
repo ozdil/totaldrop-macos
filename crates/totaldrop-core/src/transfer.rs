@@ -1552,6 +1552,11 @@ pub async fn accept_with_hook(
                 if let Some(hook) = &pre_publish {
                     hook(&path).map_err(Error::Io)?;
                 }
+                if stop.is_stopped() {
+                    return Err(
+                        tell_stopped(conn, &mut chan.sealer, &mut chan.send, transfer_id).await,
+                    );
+                }
             }
         }
         if entry.kind == EntryKind::File {
@@ -1568,6 +1573,10 @@ pub async fn accept_with_hook(
         } else {
             targets.push(None);
         }
+    }
+
+    if stop.is_stopped() {
+        return Err(tell_stopped(conn, &mut chan.sealer, &mut chan.send, transfer_id).await);
     }
 
     send_control(
@@ -2585,6 +2594,110 @@ mod tests {
         assert!(!dest.join("BadDir").join("corrupt.bin").exists());
         assert!(!dest.join("bad.txt").exists());
         let _ = std::fs::remove_dir_all(&dest);
+    }
+
+    #[tokio::test]
+    async fn directory_only_offer_honors_stop_during_hook_and_completes_without_stop() {
+        let dir_entry = |path: &[&str]| SourceEntry {
+            entry: Entry {
+                path: path.iter().map(|p| (*p).to_owned()).collect(),
+                kind: EntryKind::Dir,
+                size: 0,
+                hash: None,
+                mtime: None,
+            },
+            source: None,
+        };
+
+        // 1. Triggering Stop during pre_publish hook on a directory-only offer
+        // must fail with Stopped and remove the created directory.
+        let (sender, receiver) =
+            crate::transport::testing::over_slow_relay(Duration::from_millis(1)).await;
+        let (schan, mut rchan, skeys, scert) = secure_pair(&sender, &receiver).await;
+        let dest = std::env::temp_dir().join(format!("td-dir-stop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dest);
+        std::fs::create_dir_all(&dest).unwrap();
+
+        let send = {
+            let sender = sender.clone();
+            tokio::spawn(async move {
+                send_files(
+                    &sender,
+                    schan,
+                    &skeys,
+                    vec![dir_entry(&["OnlyDir"])],
+                    false,
+                    Arc::new(|_, _| {}),
+                    &Stop::new(),
+                )
+                .await
+            })
+        };
+        let offer = receive_offer(&mut rchan, &scert).await.unwrap();
+        let stop = Stop::new();
+        let hook_stop = stop.clone();
+        let hook: PrePublishHook = Arc::new(move |_| {
+            hook_stop.stop();
+            Ok(())
+        });
+        let err = accept_with_hook(
+            &receiver,
+            rchan,
+            offer,
+            &dest,
+            Arc::new(|_, _| {}),
+            &stop,
+            Some(hook),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(err, Error::Stopped),
+            "expected Error::Stopped, got {err:?}"
+        );
+        assert!(!dest.join("OnlyDir").exists());
+        let _ = send.await;
+        let _ = std::fs::remove_dir_all(&dest);
+
+        // 2. Without Stop, a directory-only offer still completes normally.
+        let (sender2, receiver2) =
+            crate::transport::testing::over_slow_relay(Duration::from_millis(1)).await;
+        let (schan2, mut rchan2, skeys2, scert2) = secure_pair(&sender2, &receiver2).await;
+        let dest2 = std::env::temp_dir().join(format!("td-dir-ok-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dest2);
+        std::fs::create_dir_all(&dest2).unwrap();
+
+        let send2 = {
+            let sender2 = sender2.clone();
+            tokio::spawn(async move {
+                send_files(
+                    &sender2,
+                    schan2,
+                    &skeys2,
+                    vec![dir_entry(&["KeepDir"])],
+                    false,
+                    Arc::new(|_, _| {}),
+                    &Stop::new(),
+                )
+                .await
+            })
+        };
+        let offer2 = receive_offer(&mut rchan2, &scert2).await.unwrap();
+        let report2 = accept_with_hook(
+            &receiver2,
+            rchan2,
+            offer2,
+            &dest2,
+            Arc::new(|_, _| {}),
+            &Stop::new(),
+            None,
+        )
+        .await
+        .unwrap();
+        let _ = send2.await.unwrap().unwrap();
+        assert_eq!(report2.placed, vec![dest2.join("KeepDir")]);
+        assert!(dest2.join("KeepDir").is_dir());
+        let _ = std::fs::remove_dir_all(&dest2);
     }
 
     #[tokio::test]

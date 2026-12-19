@@ -531,6 +531,7 @@ public protocol MacBridgeProtocol: Sendable {
     func stopSession(handle: UInt64) -> Int32
     func pollEvents(handle: UInt64) -> [RustSessionEvent]
     func destroySession(handle: UInt64) -> Int32
+    func pollDestroySession(handle: UInt64, forceAbort: Bool) -> Int32
 }
 
 /// Production Swift 6 bridge backed directly by `libtotaldrop_macos_ffi.a`.
@@ -775,6 +776,10 @@ public struct LiveRustMacBridge: MacBridgeProtocol, Sendable {
 
     public func destroySession(handle: UInt64) -> Int32 {
         totaldrop_mac_session_destroy(handle)
+    }
+
+    public func pollDestroySession(handle: UInt64, forceAbort: Bool) -> Int32 {
+        totaldrop_mac_session_poll_destroy(handle, forceAbort)
     }
 
     private func takeRustString(_ ptr: UnsafeMutablePointer<CChar>?) -> String? {

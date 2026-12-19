@@ -170,6 +170,12 @@ int32_t totaldrop_mac_session_destroy(uint64_t handle) {
     (void)handle;
     abort();
 }
+
+int32_t totaldrop_mac_session_poll_destroy(uint64_t handle, bool force_abort) {
+    (void)handle;
+    (void)force_abort;
+    abort();
+}
 #else
 /* Translation unit satisfying SwiftPM C target compilation for CTotalDropMacFFI. */
 typedef int totaldrop_macos_ffi_shim_unused_t;
