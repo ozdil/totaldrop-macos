@@ -440,6 +440,36 @@ struct LinkAndShareTests {
         #expect(mock.pollDestroyForceFlags == [true, true, true])
     }
 
+    @Test("stopActiveTransfer escalates to forced abort at deadline and awaits cleanup ack")
+    @MainActor
+    func stopActiveTransferAwaitsForcedCleanupAcknowledgmentPastGraceDeadline() async {
+        let mock = MockSessionBridge()
+        mock.destroyPollRemaining[100] = 5
+        let model = MacAppModel(
+            bridge: mock,
+            preferredLanguages: ["en-US"],
+            numericLocale: "en_US",
+            stopNoticeGraceDuration: .milliseconds(25)
+        )
+        model.receiveInputCode = "7-harbor-rocket"
+        model.startReceiveConnection()
+
+        mock.queuedEvents[100] = [
+            .failed(
+                headlineKey: "errorStopped",
+                headline: "Stopped.",
+                cause: nil,
+                technicalDetail: "stopped"
+            ),
+        ]
+        model.stopActiveTransfer()
+        await model.awaitPendingTeardowns()
+        #expect(mock.destroyedHandles == [100])
+        #expect(mock.pollDestroyForceFlags.first == false)
+        #expect(mock.pollDestroyForceFlags.contains(true))
+        #expect(mock.pollDestroyForceFlags.count == 6)
+    }
+
     @Test("Default relay URL matches core /v0/relay path")
     @MainActor
     func defaultRelayMatchesCorePath() {

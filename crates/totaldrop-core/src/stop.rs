@@ -19,6 +19,7 @@ pub struct Stop(Arc<Inner>);
 struct Inner {
     notify: Notify,
     stopped: AtomicBool,
+    cleanup_tasks: std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>,
 }
 
 impl Stop {
@@ -49,6 +50,41 @@ impl Stop {
             return;
         }
         notified.await;
+    }
+
+    /// Records a background cleanup task (such as receive stream shutdown)
+    /// that must finish before teardown reports complete.
+    pub(crate) fn register_cleanup(&self, handle: tokio::task::JoinHandle<()>) {
+        if handle.is_finished() {
+            return;
+        }
+        let mut tasks = self
+            .0
+            .cleanup_tasks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        tasks.retain(|h| !h.is_finished());
+        tasks.push(handle);
+    }
+
+    /// Waits for every background cleanup task registered on this handle.
+    pub async fn wait_cleanup(&self) {
+        loop {
+            let pending = {
+                let mut tasks = self
+                    .0
+                    .cleanup_tasks
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                std::mem::take(&mut *tasks)
+            };
+            if pending.is_empty() {
+                break;
+            }
+            for task in pending {
+                let _ = task.await;
+            }
+        }
     }
 }
 
@@ -85,5 +121,20 @@ mod tests {
             .await
             .unwrap();
         assert!(stop.is_stopped());
+    }
+
+    #[tokio::test]
+    async fn wait_cleanup_awaits_registered_tasks() {
+        let stop = Stop::new();
+        let done = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&done);
+        let handle = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(40)).await;
+            flag.store(true, Ordering::SeqCst);
+        });
+        stop.register_cleanup(handle);
+        assert!(!done.load(Ordering::SeqCst));
+        stop.wait_cleanup().await;
+        assert!(done.load(Ordering::SeqCst));
     }
 }

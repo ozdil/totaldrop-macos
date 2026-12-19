@@ -807,6 +807,7 @@ pub(crate) fn destroy_session(handle: u64) -> i32 {
     };
     entry.stop.cancel();
     entry.clear_pending_decision();
+    let stop = entry.stop.clone();
     if let Some((mut join, inner_abort)) = lock_recover(&entry.task).take()
         && !join.is_finished()
     {
@@ -819,6 +820,7 @@ pub(crate) fn destroy_session(handle: u64) -> i32 {
                 inner_abort.abort();
                 let _ = (&mut join).await;
             }
+            stop.wait_cleanup().await;
             lock_recover(&DESTROYING).remove(&handle);
         });
     }

@@ -769,6 +769,12 @@ impl MacStopHandle {
     pub const fn as_core_stop(&self) -> &Stop {
         &self.inner
     }
+
+    /// Waits for any background cleanup tasks (such as aborted receive streams)
+    /// registered on the underlying [`Stop`] handle.
+    pub async fn wait_cleanup(&self) {
+        self.inner.wait_cleanup().await;
+    }
 }
 
 /// Localized error presentation ready for a macOS `Alert` or inline banner.

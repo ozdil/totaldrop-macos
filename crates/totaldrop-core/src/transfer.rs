@@ -186,6 +186,35 @@ impl Drop for CreatedDirs {
     }
 }
 
+/// Ensures aborted receive stream tasks finish (dropping their `PartFile`
+/// guards before `CreatedDirs` runs) and stay tracked on [`Stop`] when the
+/// outer receive future is cancelled.
+struct ReceiveCleanupGuard {
+    streams: Option<tokio::task::JoinSet<()>>,
+    created: Option<CreatedDirs>,
+    abandoned: Arc<std::sync::atomic::AtomicBool>,
+    stop: Stop,
+}
+
+impl Drop for ReceiveCleanupGuard {
+    fn drop(&mut self) {
+        if let Some(mut streams) = self.streams.take() {
+            self.abandoned.store(true, Ordering::SeqCst);
+            let created = self.created.take();
+            if !streams.is_empty()
+                && let Ok(rt) = tokio::runtime::Handle::try_current()
+            {
+                streams.abort_all();
+                let handle = rt.spawn(async move {
+                    streams.shutdown().await;
+                    drop(created);
+                });
+                self.stop.register_cleanup(handle);
+            }
+        }
+    }
+}
+
 /// Data streams in flight at once (spec section 8).
 const PARALLEL_STREAMS: usize = 4;
 
@@ -1608,8 +1637,14 @@ pub async fn accept_with_hook(
     let (_reader, mut ctl_rx) = control_reader(opener, recv);
     let abandoned = Arc::new(std::sync::atomic::AtomicBool::new(false));
     // Every data stream task belongs to this call: returning for any reason
-    // (done, an error, a stop) aborts the ones still running.
-    let mut streams = tokio::task::JoinSet::new();
+    // (done, an error, a stop, or forced abort) stops remaining tasks and
+    // keeps stream/dir cleanup tracked on `stop` until partial files are gone.
+    let mut cleanup = ReceiveCleanupGuard {
+        streams: Some(tokio::task::JoinSet::new()),
+        created: Some(created),
+        abandoned: Arc::clone(&abandoned),
+        stop: stop.clone(),
+    };
 
     let mut report = ReceiveReport::default();
     let mut placed_files: Vec<(u64, PathBuf)> = Vec::new();
@@ -1647,31 +1682,33 @@ pub async fn accept_with_hook(
                         done.clone(), progress.clone(), permits.clone(), abandoned.clone(),
                         pre_publish.clone(),
                     );
-                    // The permit is waited for inside the task, so this loop
-                    // keeps hearing stops, cancels and the inactivity timer.
-                    streams.spawn(async move {
-                        let r = match permits.acquire_owned().await {
-                            Ok(_permit) => {
-                                receive_stream(
-                                    stream,
-                                    targets,
-                                    claimed,
-                                    ck,
-                                    transfer_id,
-                                    done,
-                                    total,
-                                    progress,
-                                    abandoned,
-                                    pre_publish,
-                                )
-                                .await
-                            }
-                            Err(_) => Err(Error::Protocol("semaphore closed")),
-                        };
-                        let _ = tx.send(r).await;
-                    });
-                    // Reap finished tasks so the set does not grow.
-                    while streams.try_join_next().is_some() {}
+                    if let Some(streams) = cleanup.streams.as_mut() {
+                        // The permit is waited for inside the task, so this loop
+                        // keeps hearing stops, cancels and the inactivity timer.
+                        streams.spawn(async move {
+                            let r = match permits.acquire_owned().await {
+                                Ok(_permit) => {
+                                    receive_stream(
+                                        stream,
+                                        targets,
+                                        claimed,
+                                        ck,
+                                        transfer_id,
+                                        done,
+                                        total,
+                                        progress,
+                                        abandoned,
+                                        pre_publish,
+                                    )
+                                    .await
+                                }
+                                Err(_) => Err(Error::Protocol("semaphore closed")),
+                            };
+                            let _ = tx.send(r).await;
+                        });
+                        // Reap finished tasks so the set does not grow.
+                        while streams.try_join_next().is_some() {}
+                    }
                 }
                 Some(r) = result_rx.recv() => {
                     last_activity = tokio::time::Instant::now();
@@ -1716,7 +1753,9 @@ pub async fn accept_with_hook(
                     // reach it before the cancel.
                     let e = tell_stopped(conn, &mut sealer, &mut send, transfer_id).await;
                     abandoned.store(true, Ordering::SeqCst);
-                    streams.abort_all();
+                    if let Some(streams) = cleanup.streams.as_mut() {
+                        streams.abort_all();
+                    }
                     return Err(e);
                 }
             }
@@ -1728,10 +1767,16 @@ pub async fn accept_with_hook(
         // No file is placed from now on; let every stream task end and drop
         // its partial file before the folders this transfer created go.
         abandoned.store(true, Ordering::SeqCst);
-        streams.shutdown().await;
+        if let Some(mut streams) = cleanup.streams.take() {
+            streams.shutdown().await;
+        }
         return Err(e);
     }
-    created.keep = true;
+    let mut created = cleanup.created.take();
+    if let Some(ref mut c) = created {
+        c.keep = true;
+    }
+    let _ = cleanup.streams.take();
     placed_files.sort_by_key(|(idx, _)| *idx);
     let mut top_dirs_with_ok_files: HashSet<PathBuf> = HashSet::new();
     let mut top_level_files: std::collections::HashMap<String, PathBuf> =
@@ -1749,8 +1794,8 @@ pub async fn accept_with_hook(
         }
     }
     let created_top_dirs: HashSet<PathBuf> = created
-        .dirs
         .iter()
+        .flat_map(|c| c.dirs.iter())
         .filter(|dir| dir.parent() == Some(dest))
         .cloned()
         .collect();
@@ -2915,5 +2960,63 @@ mod tests {
             "symlink-swapped file must not transmit any frames"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn receive_cleanup_guard_waits_for_aborted_stream_part_file_cleanup() {
+        let dir = std::env::temp_dir().join(format!(
+            "totaldrop-receive-cleanup-guard-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let part_path = dir.join("partial.part");
+        std::fs::write(&part_path, b"partial").unwrap();
+
+        let stop = Stop::new();
+        let abandoned = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let ready = Arc::new(tokio::sync::Notify::new());
+        let child_ready = Arc::clone(&ready);
+        let child_part = part_path.clone();
+        let parent_stop = stop.clone();
+        let parent_abandoned = Arc::clone(&abandoned);
+        let parent_dir = dir.clone();
+
+        let parent = tokio::spawn(async move {
+            let mut streams = tokio::task::JoinSet::new();
+            streams.spawn(async move {
+                let _part = PartFile {
+                    path: child_part,
+                    keep: false,
+                };
+                child_ready.notify_one();
+                std::future::pending::<()>().await;
+            });
+            let _cleanup = ReceiveCleanupGuard {
+                streams: Some(streams),
+                created: Some(CreatedDirs {
+                    dirs: vec![parent_dir],
+                    keep: false,
+                }),
+                abandoned: parent_abandoned,
+                stop: parent_stop,
+            };
+            std::future::pending::<()>().await;
+        });
+
+        ready.notified().await;
+        parent.abort();
+        let _ = parent.await;
+
+        stop.wait_cleanup().await;
+        assert!(abandoned.load(Ordering::SeqCst));
+        assert!(
+            !part_path.exists(),
+            "partial file must be removed before wait_cleanup returns"
+        );
+        assert!(
+            !dir.exists(),
+            "created directory must be removed after partial file cleanup"
+        );
     }
 }

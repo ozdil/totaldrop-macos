@@ -538,12 +538,9 @@ public final class MacAppModel {
                 let cleanupDeadline = ContinuousClock.now + grace
                 var forced = !sawTerminal
                 while bridgeRef.pollDestroySession(handle: handle, forceAbort: forced) == 0 {
-                    if ContinuousClock.now >= cleanupDeadline {
-                        if !forced {
-                            forced = true
-                            _ = bridgeRef.pollDestroySession(handle: handle, forceAbort: true)
-                        }
-                        break
+                    if !forced && ContinuousClock.now >= cleanupDeadline {
+                        forced = true
+                        continue
                     }
                     try? await Task.sleep(for: .milliseconds(15))
                 }
