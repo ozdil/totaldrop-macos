@@ -86,7 +86,7 @@ public final class ShareViewController: NSViewController {
     private func confirmAndHandOff() {
         if let defaults = UserDefaults(suiteName: "group.app.totaldrop.mac") {
             let encoded = validatedURLs.map(\.absoluteString)
-            let bookmarks = validatedURLs.compactMap { url in
+            let bookmarks: [Data] = validatedURLs.map { url in
                 (try? url.bookmarkData(
                     options: [.withSecurityScope],
                     includingResourceValuesForKeys: nil,
@@ -95,9 +95,9 @@ public final class ShareViewController: NSViewController {
                     options: [],
                     includingResourceValuesForKeys: nil,
                     relativeTo: nil
-                ))
+                )) ?? Data()
             }
-            if !bookmarks.isEmpty {
+            if bookmarks.contains(where: { !$0.isEmpty }) {
                 defaults.set(bookmarks, forKey: "pendingFinderShareBookmarks")
             } else {
                 defaults.removeObject(forKey: "pendingFinderShareBookmarks")

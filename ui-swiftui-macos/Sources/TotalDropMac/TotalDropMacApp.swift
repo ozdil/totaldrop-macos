@@ -272,25 +272,33 @@ public final class MacAppModel {
         defaults.removeObject(forKey: "pendingFinderSkippedCount")
 
         if let bookmarks, !bookmarks.isEmpty {
-            let resolved = bookmarks.compactMap { data -> URL? in
-                var stale = false
-                if let url = try? URL(
-                    resolvingBookmarkData: data,
-                    options: [.withSecurityScope, .withoutUI],
-                    relativeTo: nil,
-                    bookmarkDataIsStale: &stale
-                ) {
-                    return url
+            var resolved: [URL] = []
+            var scoped: [URL] = []
+            if let rawStrings, bookmarks.count == rawStrings.count {
+                for (data, raw) in zip(bookmarks, rawStrings) {
+                    if !data.isEmpty, let url = Self.resolveBookmark(data) {
+                        resolved.append(url)
+                        scoped.append(url)
+                    } else if let url = URL(string: raw) {
+                        resolved.append(url)
+                    }
                 }
-                return try? URL(
-                    resolvingBookmarkData: data,
-                    options: [.withoutUI],
-                    relativeTo: nil,
-                    bookmarkDataIsStale: &stale
-                )
+            } else {
+                for data in bookmarks where !data.isEmpty {
+                    if let url = Self.resolveBookmark(data) {
+                        resolved.append(url)
+                        scoped.append(url)
+                    }
+                }
+                if resolved.isEmpty, let rawStrings, !rawStrings.isEmpty {
+                    resolved = rawStrings.compactMap(URL.init(string:))
+                }
             }
             if !resolved.isEmpty {
-                addSharedFileURLs(resolved, verifyOnDisk: true, securityScoped: true)
+                for url in scoped {
+                    securityScopes.acquire(url)
+                }
+                addSharedFileURLs(resolved, verifyOnDisk: true, securityScoped: false)
                 return
             }
         }
@@ -298,6 +306,24 @@ public final class MacAppModel {
             let urls = rawStrings.compactMap(URL.init(string:))
             addSharedFileURLs(urls, verifyOnDisk: true)
         }
+    }
+
+    private static func resolveBookmark(_ data: Data) -> URL? {
+        var stale = false
+        if let url = try? URL(
+            resolvingBookmarkData: data,
+            options: [.withSecurityScope, .withoutUI],
+            relativeTo: nil,
+            bookmarkDataIsStale: &stale
+        ) {
+            return url
+        }
+        return try? URL(
+            resolvingBookmarkData: data,
+            options: [.withoutUI],
+            relativeTo: nil,
+            bookmarkDataIsStale: &stale
+        )
     }
 
     /// Extracts a normalized transfer code from Universal Links, custom URLs,
@@ -537,10 +563,14 @@ public final class MacAppModel {
                 _ = bridgeRef.destroySession(handle: handle)
                 let cleanupDeadline = ContinuousClock.now + grace
                 var forced = !sawTerminal
+                let forcedDeadline = (forced ? ContinuousClock.now : cleanupDeadline) + grace
                 while bridgeRef.pollDestroySession(handle: handle, forceAbort: forced) == 0 {
                     if !forced && ContinuousClock.now >= cleanupDeadline {
                         forced = true
                         continue
+                    }
+                    if forced && ContinuousClock.now >= forcedDeadline {
+                        break
                     }
                     try? await Task.sleep(for: .milliseconds(15))
                 }

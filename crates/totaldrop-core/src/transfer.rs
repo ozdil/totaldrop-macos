@@ -1767,9 +1767,10 @@ pub async fn accept_with_hook(
         // No file is placed from now on; let every stream task end and drop
         // its partial file before the folders this transfer created go.
         abandoned.store(true, Ordering::SeqCst);
-        if let Some(mut streams) = cleanup.streams.take() {
+        if let Some(streams) = cleanup.streams.as_mut() {
             streams.shutdown().await;
         }
+        let _ = cleanup.streams.take();
         return Err(e);
     }
     let mut created = cleanup.created.take();

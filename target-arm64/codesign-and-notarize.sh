@@ -102,24 +102,26 @@ PY
   cp "${profile_path}" "${target_bundle}/Contents/embedded.provisionprofile"
 }
 
-APP_ENTITLEMENTS="${TMP_ENT_DIR}/app.entitlements.plist"
-embed_and_verify_profile \
-  "${APPLE_APP_PROVISIONING_PROFILE:-}" \
-  "${APP_BUNDLE}" \
-  "app.totaldrop.mac" \
-  "TotalDrop.app" \
-  "${SCRIPT_DIR}/entitlements.plist" \
-  "${APP_ENTITLEMENTS}"
+if [[ "${MACOS_SANDBOX_PROFILE:-0}" == "1" ]]; then
+  echo "error: MACOS_SANDBOX_PROFILE=1 is currently refused because App Sandbox denies com.apple.quarantine setxattr (EPERM) in crates/totaldrop-macos-ffi/src/quarantine.rs" >&2
+  exit 1
+fi
+
+APP_ENTITLEMENTS="${SCRIPT_DIR}/entitlements-direct.plist"
 
 if [[ -d "${EXT_BUNDLE}" ]]; then
-  EXT_ENTITLEMENTS="${TMP_ENT_DIR}/ext.entitlements.plist"
-  embed_and_verify_profile \
-    "${APPLE_EXT_PROVISIONING_PROFILE:-}" \
-    "${EXT_BUNDLE}" \
-    "app.totaldrop.mac.FinderShareExtension" \
-    "FinderShareExtension.appex" \
-    "${SCRIPT_DIR}/FinderShareExtension.entitlements.plist" \
-    "${EXT_ENTITLEMENTS}"
+  if [[ -n "${APPLE_EXT_PROVISIONING_PROFILE:-}" ]]; then
+    EXT_ENTITLEMENTS="${TMP_ENT_DIR}/ext.entitlements.plist"
+    embed_and_verify_profile \
+      "${APPLE_EXT_PROVISIONING_PROFILE}" \
+      "${EXT_BUNDLE}" \
+      "app.totaldrop.mac.FinderShareExtension" \
+      "FinderShareExtension.appex" \
+      "${SCRIPT_DIR}/FinderShareExtension.entitlements.plist" \
+      "${EXT_ENTITLEMENTS}"
+  else
+    EXT_ENTITLEMENTS="${SCRIPT_DIR}/FinderShareExtension.entitlements.plist"
+  fi
   codesign \
     --force \
     --options runtime \
