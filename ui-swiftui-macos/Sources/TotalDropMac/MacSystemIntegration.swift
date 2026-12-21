@@ -25,8 +25,8 @@ public final class MacHandoffStore: @unchecked Sendable {
     public static let envelopeKey = "pendingFinderHandoffEnvelope"
     public static let legacyURLsKey = "pendingFinderShareURLs"
     public static let legacySkippedKey = "pendingFinderSkippedCount"
-    /// Hard upper bound matching Rust `MAX_HANDOFF_BYTES` (`1 MiB`).
-    public static let maxEnvelopeBytes: Int = 1_048_576
+    /// Hard upper bound matching Rust `MAX_HANDOFF_BYTES` (`2 MiB`).
+    public static let maxEnvelopeBytes: Int = 2_097_152
 
     private let fileURL: URL
     private let candidateReadURLs: [URL]
@@ -183,7 +183,7 @@ public final class MacHandoffStore: @unchecked Sendable {
     }
 
     /// Consumes and deletes the pending handoff envelope atomically (single-use anti-replay)
-    /// using `O_NOFOLLOW`, `fstat` regular-file + `1 MiB` size cap, and bounded reads.
+    /// using `O_NOFOLLOW`, `fstat` regular-file + `2 MiB` size cap, and bounded reads.
     public func consumeEnvelope() -> String? {
         if case .envelope(let text) = consumeEnvelopeDetailed() {
             return text
@@ -322,23 +322,44 @@ public final class MacNotificationService {
             return plan
         }
 
+        let identifier = plan.identifier
+        let title = plan.title
+        let body = plan.body
         let center = UNUserNotificationCenter.current()
         if !authorizationRequested {
             authorizationRequested = true
-            center.requestAuthorization(options: [.alert, .sound]) { @Sendable _, _ in }
+            center.requestAuthorization(options: [.alert, .sound]) { @Sendable granted, _ in
+                guard granted else { return }
+                let content = UNMutableNotificationContent()
+                content.title = title
+                content.body = body
+                content.sound = .default
+                let request = UNNotificationRequest(
+                    identifier: identifier,
+                    content: content,
+                    trigger: nil
+                )
+                UNUserNotificationCenter.current().add(request, withCompletionHandler: nil)
+            }
+        } else {
+            center.getNotificationSettings { @Sendable settings in
+                switch settings.authorizationStatus {
+                case .authorized, .provisional, .ephemeral:
+                    let content = UNMutableNotificationContent()
+                    content.title = title
+                    content.body = body
+                    content.sound = .default
+                    let request = UNNotificationRequest(
+                        identifier: identifier,
+                        content: content,
+                        trigger: nil
+                    )
+                    UNUserNotificationCenter.current().add(request, withCompletionHandler: nil)
+                default:
+                    break
+                }
+            }
         }
-
-        let content = UNMutableNotificationContent()
-        content.title = plan.title
-        content.body = plan.body
-        content.sound = .default
-
-        let request = UNNotificationRequest(
-            identifier: plan.identifier,
-            content: content,
-            trigger: nil
-        )
-        center.add(request, withCompletionHandler: nil)
         return plan
     }
 }
@@ -420,6 +441,11 @@ public final class TotalDropAppDelegate: NSObject, NSApplicationDelegate {
             routeOpenedURLs(queued)
         }
         model.ingestPendingFinderShareHandoff()
+    }
+
+    public func attachWithoutIngest(model: MacAppModel) {
+        self.model = model
+        ensureServicesProvider().attach(model: model)
     }
 
     public func applicationDidFinishLaunching(_ notification: Notification) {

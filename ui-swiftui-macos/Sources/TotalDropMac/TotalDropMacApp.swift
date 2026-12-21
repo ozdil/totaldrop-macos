@@ -1503,7 +1503,7 @@ struct MacMenuBarContent: View {
         }
         Divider()
         Button("Quit TotalDrop") {
-            appDelegate.attach(model: model)
+            appDelegate.attachWithoutIngest(model: model)
             NSApplication.shared.terminate(nil)
         }
         .keyboardShortcut("q")

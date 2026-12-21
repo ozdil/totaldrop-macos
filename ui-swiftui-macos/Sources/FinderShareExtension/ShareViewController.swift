@@ -105,6 +105,7 @@ private final class FinderShareSheetState {
     var fileURLs: [URL] = []
     var sharedText: String?
     var isLoading: Bool = true
+    var errorMessage: String?
 
     var canHandOff: Bool {
         !isLoading && (!fileURLs.isEmpty || (sharedText?.isEmpty == false))
@@ -209,6 +210,7 @@ public final class ShareViewController: NSViewController {
     }
 
     private func confirmAndHandOff() {
+        sheetState.errorMessage = nil
         let now = UInt64(max(0, Date().timeIntervalSince1970))
         let envelope: String?
         if !sheetState.fileURLs.isEmpty {
@@ -229,31 +231,65 @@ public final class ShareViewController: NSViewController {
             envelope = nil
         }
 
-        if let envelope {
-            Self.writeHandoffEnvelope(envelope)
-            if let launchURL = URL(string: "totaldrop://share-handoff") {
-                NSWorkspace.shared.open(launchURL)
-            }
+        let failureMessage = l10n.strings["sendAddFailed"] ?? "The files could not be added."
+        guard let envelope, Self.writeHandoffEnvelope(envelope) else {
+            sheetState.errorMessage = failureMessage
+            return
+        }
+        guard let launchURL = URL(string: "totaldrop://share-handoff"),
+              NSWorkspace.shared.open(launchURL)
+        else {
+            sheetState.errorMessage = failureMessage
+            return
         }
         extensionContext?.completeRequest(returningItems: [], completionHandler: nil)
     }
 
-    private static let maxEnvelopeBytes: Int = 1_048_576
+    /// Hard upper bound matching Rust `MAX_HANDOFF_BYTES` (`2 MiB`).
+    private static let maxEnvelopeBytes: Int = 2_097_152
 
-    private static func writeHandoffEnvelope(_ envelopeJSON: String) {
+    /// Writes `envelopeJSON` atomically to the shared App Group container only when
+    /// it exists and is writable; otherwise falls back to the extension's own
+    /// Application Support directory (`shareExtensionHandoffFileURL()` on the host).
+    static func writeHandoffEnvelope(
+        _ envelopeJSON: String,
+        groupContainerURL: URL? = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: "group.app.totaldrop.mac"),
+        appSupportURL: URL? = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+    ) -> Bool {
         let data = Data(envelopeJSON.utf8)
-        guard !data.isEmpty, data.count <= maxEnvelopeBytes else { return }
+        guard !data.isEmpty, data.count <= maxEnvelopeBytes else { return false }
 
         let fm = FileManager.default
-        let base = fm.containerURL(forSecurityApplicationGroupIdentifier: "group.app.totaldrop.mac")
-            ?? fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+        let fallbackBase = appSupportURL
             ?? fm.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support", isDirectory: true)
+
+        var candidates: [URL] = []
+        if let groupContainerURL {
+            var groupStat = stat()
+            if Darwin.lstat(groupContainerURL.path, &groupStat) == 0,
+               (groupStat.st_mode & S_IFMT) == S_IFDIR,
+               Darwin.access(groupContainerURL.path, W_OK | X_OK) == 0
+            {
+                candidates.append(groupContainerURL)
+            }
+        }
+        candidates.append(fallbackBase)
+
+        for base in candidates {
+            if writeEnvelopeData(data, under: base, fileManager: fm) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func writeEnvelopeData(_ data: Data, under base: URL, fileManager fm: FileManager) -> Bool {
         let dir = base.appendingPathComponent("TotalDrop", isDirectory: true)
         let target = dir.appendingPathComponent("handoff.json", isDirectory: false)
 
         var dirStat = stat()
         if Darwin.lstat(dir.path, &dirStat) == 0 {
-            guard (dirStat.st_mode & S_IFMT) == S_IFDIR else { return }
+            guard (dirStat.st_mode & S_IFMT) == S_IFDIR else { return false }
             _ = Darwin.chmod(dir.path, mode_t(0o700))
         } else {
             do {
@@ -263,19 +299,19 @@ public final class ShareViewController: NSViewController {
                     attributes: [.posixPermissions: 0o700]
                 )
             } catch {
-                return
+                return false
             }
             guard Darwin.lstat(dir.path, &dirStat) == 0,
                   (dirStat.st_mode & S_IFMT) == S_IFDIR
             else {
-                return
+                return false
             }
             _ = Darwin.chmod(dir.path, mode_t(0o700))
         }
 
         let tmp = dir.appendingPathComponent(".handoff-\(UUID().uuidString).tmp", isDirectory: false)
         let fd = Darwin.open(tmp.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, mode_t(0o600))
-        guard fd >= 0 else { return }
+        guard fd >= 0 else { return false }
 
         _ = Darwin.fchmod(fd, mode_t(0o600))
         var written = 0
@@ -296,11 +332,13 @@ public final class ShareViewController: NSViewController {
         let closeOK = Darwin.close(fd) == 0
         guard writeOK && closeOK else {
             _ = Darwin.unlink(tmp.path)
-            return
+            return false
         }
         if Darwin.rename(tmp.path, target.path) != 0 {
             _ = Darwin.unlink(tmp.path)
+            return false
         }
+        return true
     }
 
     private func cancelExtension() {
@@ -338,6 +376,13 @@ private struct FinderShareSheetView: View {
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+
+            if let errorMessage = state.errorMessage, !errorMessage.isEmpty {
+                Text(errorMessage)
+                    .font(.footnote)
+                    .foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
 
             Spacer()
 
