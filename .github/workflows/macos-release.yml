@@ -6,10 +6,10 @@
 #   or manual `workflow_dispatch` dry-runs.
 # - Builds Apple Silicon (`arm64`), Intel (`x86_64`), and Universal (`arm64+x86_64`)
 #   TotalDrop.app bundles, UDZO `.dmg` images, and non-relocatable `.pkg` installers.
-# - Automatically activates Developer ID Application/Installer signing + Hardened Runtime
-#   + Apple Notary Service (`notarytool` + `stapler` + `spctl`) when Apple CI secrets are
-#   configured, and falls back safely to ADR 0009 account-free ad-hoc verification when
-#   secrets are absent in dry runs.
+# - Enforces Developer ID Application/Installer signing + Hardened Runtime +
+#   Apple Notary Service (`notarytool` + `stapler` + `spctl`) on `macos-v*` tags;
+#   manual `workflow_dispatch` dry runs fall back to ADR 0009 account-free ad-hoc
+#   verification when Apple secrets are absent and `require_notarization` is false.
 # - Renders release-ready Homebrew Casks with real verified SHA-256 digests, emits
 #   consolidated `SHA256SUMS`, and attests Sigstore OIDC build provenance on tags.
 name: macOS Release (.dmg, .pkg, Homebrew Cask)
@@ -204,7 +204,7 @@ jobs:
           ASC_KEY_ID: ${{ secrets.APPLE_ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.APPLE_ASC_ISSUER_ID }}
           ASC_KEY_P8_B64: ${{ secrets.APPLE_ASC_KEY_P8_B64 }}
-          REQUIRE_NOTARIZATION: ${{ inputs.require_notarization || false }}
+          REQUIRE_NOTARIZATION: ${{ startsWith(github.ref, 'refs/tags/') || inputs.require_notarization }}
         run: |
           set -euo pipefail
           KEYCHAIN_PATH="${RUNNER_TEMP}/totaldrop-signing.keychain-db"
@@ -245,7 +245,7 @@ jobs:
             INST_P12_FILE="${RUNNER_TEMP}/dev-id-installer.p12"
             printf '%s' "${INST_P12_B64}" | base64 --decode > "${INST_P12_FILE}"
             chmod 600 "${INST_P12_FILE}"
-            security import "${INST_P12_FILE}" -P "${INST_P12_PASS}" -T /usr/bin/codesign -T /usr/bin/productsign -t cert -f pkcs12 -k "${KEYCHAIN_PATH}"
+            security import "${INST_P12_FILE}" -P "${INST_P12_PASS}" -T /usr/bin/codesign -T /usr/bin/productsign -T /usr/bin/productbuild -t cert -f pkcs12 -k "${KEYCHAIN_PATH}"
             rm -f "${INST_P12_FILE}"
           elif [[ "${REQUIRE_NOTARIZATION}" == "true" ]]; then
             echo "::error::require_notarization=true but Apple Developer ID Installer secrets are missing; refusing to ship unsigned .pkg installers."
@@ -279,7 +279,7 @@ jobs:
           TOTALDROP_VERSION: ${{ needs.build.outputs.version }}
           TOTALDROP_BUILD_NUMBER: ${{ needs.build.outputs.build_number }}
           NOTARIZED: ${{ steps.signing.outputs.notarized }}
-          REQUIRE_NOTARIZATION: ${{ inputs.require_notarization || false }}
+          REQUIRE_NOTARIZATION: ${{ startsWith(github.ref, 'refs/tags/') || inputs.require_notarization }}
           APPLE_DEVELOPER_ID_APPLICATION: ${{ secrets.APPLE_DEVELOPER_ID_APPLICATION }}
           APPLE_DEVELOPER_ID_INSTALLER: ${{ secrets.APPLE_DEVELOPER_ID_INSTALLER }}
           APPLE_ASC_KEY_ID: ${{ secrets.APPLE_ASC_KEY_ID }}

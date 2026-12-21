@@ -23,6 +23,7 @@ cask "totaldrop" do
     "~/Library/Application Support/TotalDrop",
     "~/Library/Caches/app.totaldrop.mac",
     "~/Library/Containers/app.totaldrop.mac",
+    "~/Library/Containers/app.totaldrop.mac.FinderShareExtension",
     "~/Library/Group Containers/group.app.totaldrop.mac",
     "~/Library/Preferences/app.totaldrop.mac.plist",
   ]
