@@ -19,8 +19,9 @@ use crate::{
 /// Schema version for on-disk / App Group handoff JSON payloads.
 pub const HANDOFF_SCHEMA_VERSION: u64 = 1;
 
-/// Hard upper bound on serialized handoff JSON payload size (`1 MiB`).
-pub const MAX_HANDOFF_BYTES: usize = 1024 * 1024;
+/// Hard upper bound on serialized handoff JSON payload size (`2 MiB`, giving
+/// `1 MiB` of JSON envelope and escaping headroom above [`totaldrop_core::MAX_TEXT`]).
+pub const MAX_HANDOFF_BYTES: usize = 2 * 1024 * 1024;
 
 /// Maximum number of Finder / Dock / Services items accepted in one handoff batch.
 pub const MAX_HANDOFF_ITEMS: usize = 10_000;
