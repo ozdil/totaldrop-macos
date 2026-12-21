@@ -85,7 +85,7 @@ def render_dual_cask(
         "    url :url\n"
         r"    regex(/^macos-v?(\d+(?:\.\d+)+(?:-[a-z0-9.]+)?)$/i)"
         "\n"
-        "    strategy :github_latest\n"
+        "    strategy :github_releases\n"
         "  end\n"
         "\n"
         '  depends_on macos: ">= :sequoia"\n'
@@ -97,6 +97,7 @@ def render_dual_cask(
         '    "~/Library/Application Support/TotalDrop",\n'
         '    "~/Library/Caches/app.totaldrop.mac",\n'
         '    "~/Library/Containers/app.totaldrop.mac",\n'
+        '    "~/Library/Containers/app.totaldrop.mac.FinderShareExtension",\n'
         '    "~/Library/Group Containers/group.app.totaldrop.mac",\n'
         '    "~/Library/Preferences/app.totaldrop.mac.plist",\n'
         "  ]\n"
@@ -147,6 +148,7 @@ def render_single_arch_cask(
         '    "~/Library/Application Support/TotalDrop",\n'
         '    "~/Library/Caches/app.totaldrop.mac",\n'
         '    "~/Library/Containers/app.totaldrop.mac",\n'
+        '    "~/Library/Containers/app.totaldrop.mac.FinderShareExtension",\n'
         '    "~/Library/Group Containers/group.app.totaldrop.mac",\n'
         '    "~/Library/Preferences/app.totaldrop.mac.plist",\n'
         "  ]\n"

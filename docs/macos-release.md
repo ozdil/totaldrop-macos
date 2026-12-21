@@ -23,7 +23,7 @@ All installers enforce `LSMinimumSystemVersion = 15.0` (macOS 15 Sequoia) and
 include:
 - `Contents/MacOS/TotalDropMac` linked statically to `libtotaldrop_macos_ffi.a`
 - `Contents/PlugIns/FinderShareExtension.appex/Contents/MacOS/FinderShareExtension` (`MH_EXECUTE`, `NSExtensionMain`, 35-language Rust UI)
-- Deterministic Kose `Contents/Resources/AppIcon.icns` (7 PNG slots: `16..1024`)
+- Deterministic Beam Drop (ADR 0030) `Contents/Resources/AppIcon.icns` (7 PNG slots: `16..1024`)
 - 35-language `Contents/Resources/Localizable.xcstrings` (including RTL `ar`, `fa`, `he`, `ur`)
 - `Contents/Resources/apple-app-site-association` (`applinks:totaldrop.app`)
 - Non-relocatable `.pkg` component plist (`BundleIsRelocatable = false`) so upgrades always update `/Applications/TotalDrop.app` cleanly.

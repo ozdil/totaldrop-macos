@@ -69,8 +69,8 @@ profile, or macOS `amfid` will terminate the process with `SIGKILL` (`Code Signa
   - Zero `com.apple.developer.*`, zero `com.apple.security.application-groups`, zero `com.apple.security.app-sandbox`
   - Zero Hardened Runtime relaxations (no `allow-jit`, no `disable-library-validation`, no `allow-dyld-environment-variables`)
 - `target-arm64/FinderShareExtension-entitlements.plist` (default for `FinderShareExtension.appex`):
-  - Minimal empty Hardened Runtime entitlement dictionary (`<dict/>`)
-- `target-arm64/entitlements.plist` (optional Mac App Store / provisioning-profile mode only when `MACOS_SANDBOX_PROFILE=1` is set).
+  - Contains `com.apple.security.app-sandbox = true` (no App Group entitlement, so no provisioning profile is required)
+- `target-arm64/entitlements.plist` (reserved Mac App Store / provisioning-profile mode; `MACOS_SANDBOX_PROFILE=1` is currently refused until `crates/totaldrop-macos-ffi/src/quarantine.rs` supports sandboxed quarantine writes).
 
 Enforced automatically by `python3 tools/check-versions.py` on every PR.
 

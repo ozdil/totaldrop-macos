@@ -20,7 +20,7 @@ cask "totaldrop" do
   livecheck do
     url :url
     regex(/^macos-v?(\d+(?:\.\d+)+(?:-[a-z0-9.]+)?)$/i)
-    strategy :github_latest
+    strategy :github_releases
   end
 
   depends_on macos: ">= :sequoia"
@@ -32,6 +32,7 @@ cask "totaldrop" do
     "~/Library/Application Support/TotalDrop",
     "~/Library/Caches/app.totaldrop.mac",
     "~/Library/Containers/app.totaldrop.mac",
+    "~/Library/Containers/app.totaldrop.mac.FinderShareExtension",
     "~/Library/Group Containers/group.app.totaldrop.mac",
     "~/Library/Preferences/app.totaldrop.mac.plist",
   ]
