@@ -622,6 +622,7 @@ public final class MacAppModel {
             }
         case "open_send_text":
             guard let text = result.text, !text.isEmpty else { return }
+            phase = .idle
             selectedTab = .send
             sendTextMode = true
             textPayload = text
@@ -632,6 +633,7 @@ public final class MacAppModel {
                 return
             }
             transientBanner = nil
+            phase = .idle
             selectedTab = .receive
             receiveInputCode = displayCode
         case "busy":
@@ -756,10 +758,10 @@ public final class MacAppModel {
             return
         }
 
-        applyValidatedFinderBatch(batch)
+        applyValidatedFinderBatch(batch, extraNotice: extraNotice)
     }
 
-    private func applyValidatedFinderBatch(_ batch: RustFinderBatch) {
+    private func applyValidatedFinderBatch(_ batch: RustFinderBatch, extraNotice: String? = nil) {
         var nextURLs: [URL] = []
         var nextSizes: [URL: UInt64] = [:]
         for item in batch.accepted {
@@ -1147,12 +1149,23 @@ public final class MacAppModel {
             let textHadHiddenControls
         ):
             if (isText && filesFailed > 0) || (!isText && filesOk == 0 && filesFailed > 0) {
+                let headline = t("errorOther", fallback: "Something went wrong")
                 finishSession(
                     with: .failed(
-                        headline: t("errorOther", fallback: "Something went wrong"),
+                        headline: headline,
                         cause: nil,
                         technicalDetail: "\(filesFailed) item(s) failed verification."
                     )
+                )
+                _ = notificationService.notifyIfAppropriate(
+                    eventKind: "failed",
+                    isSender: activeSessionIsSender,
+                    isText: isText,
+                    headline: headline,
+                    summary: nil,
+                    appIsActive: isAppForegroundProvider(),
+                    preferredLanguages: activePreferredLanguages,
+                    numericLocale: numericLocale
                 )
                 return
             }
