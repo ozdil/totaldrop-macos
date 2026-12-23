@@ -823,12 +823,25 @@ public struct LiveRustMacBridge: MacBridgeProtocol, Sendable {
         preferredLanguages: [String],
         numericLocale: String?
     ) -> RustSendTextCheck? {
+        let utf8Bytes = Array(rawText.utf8)
         let langsJSON = encodeJSONString(preferredLanguages) ?? "[\"en\"]"
-        let raw = rawText.withCString { textPtr in
+        let raw: String? = utf8Bytes.withUnsafeBufferPointer { rawBuf in
             langsJSON.withCString { langsPtr in
                 withOptionalCString(numericLocale) { numPtr in
-                    takeRustString(
-                        totaldrop_mac_inspect_send_text_json(textPtr, langsPtr, numPtr)
+                    if let base = rawBuf.baseAddress, !rawBuf.isEmpty {
+                        return base.withMemoryRebound(to: CChar.self, capacity: rawBuf.count) { textPtr in
+                            takeRustString(
+                                totaldrop_mac_inspect_send_text_json(
+                                    textPtr,
+                                    UInt64(rawBuf.count),
+                                    langsPtr,
+                                    numPtr
+                                )
+                            )
+                        }
+                    }
+                    return takeRustString(
+                        totaldrop_mac_inspect_send_text_json(nil, 0, langsPtr, numPtr)
                     )
                 }
             }

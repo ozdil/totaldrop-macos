@@ -710,7 +710,7 @@ pub(crate) fn start_receive(
                             let placed: Vec<String> = report
                                 .placed
                                 .iter()
-                                .map(|p| task_bundle.sanitize_filename(&p.to_string_lossy()))
+                                .map(|p| p.to_string_lossy().into_owned())
                                 .collect();
                             task_entry.push_event(MacSessionEvent::Done {
                                 files_ok: report.files_ok,

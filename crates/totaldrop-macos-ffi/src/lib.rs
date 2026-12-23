@@ -936,18 +936,30 @@ pub unsafe extern "C" fn totaldrop_mac_validate_destination_json(
 ///
 /// # Safety
 ///
-/// Each non-null pointer must point to a valid NUL-terminated C string.
+/// When `text_len > 0`, `raw_text` must point to at least `text_len` readable
+/// bytes. Each non-null C-string pointer must point to a valid NUL-terminated
+/// C string.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn totaldrop_mac_inspect_send_text_json(
     raw_text: *const c_char,
+    text_len: u64,
     preferred_langs_json: *const c_char,
     numeric_locale: *const c_char,
 ) -> *mut c_char {
     guard_ffi_json(|| {
-        // SAFETY: Forwarded from this function's safety contract.
-        let text_opt = match unsafe { read_optional_c_str(raw_text) } {
-            Ok(v) => v,
-            Err(msg) => return error_json("invalid_utf8", Some("errorOther"), msg),
+        let text = if raw_text.is_null() || text_len == 0 {
+            ""
+        } else {
+            let Ok(len) = usize::try_from(text_len) else {
+                return error_json("invalid_utf8", Some("errorOther"), "text length overflow");
+            };
+            // SAFETY: Forwarded from this function's safety contract (`raw_text`
+            // is non-null and valid for `len` bytes).
+            let raw_bytes = unsafe { std::slice::from_raw_parts(raw_text.cast::<u8>(), len) };
+            match std::str::from_utf8(raw_bytes) {
+                Ok(s) => s,
+                Err(_) => return error_json("invalid_utf8", Some("errorOther"), "invalid UTF-8"),
+            }
         };
         // SAFETY: Forwarded from this function's safety contract.
         let langs = match unsafe { read_optional_c_str(preferred_langs_json) } {
@@ -960,7 +972,6 @@ pub unsafe extern "C" fn totaldrop_mac_inspect_send_text_json(
             Err(msg) => return error_json("invalid_utf8", Some("errorOther"), msg),
         };
         let bundle = build_bundle(langs, numeric);
-        let text = text_opt.unwrap_or_default();
         let check = inspect_send_text(text, &bundle);
         let dto = SendTextCheckDto {
             ok: check.ok,
@@ -1892,9 +1903,11 @@ mod tests {
         });
         assert_eq!(dest_ok["ok"], true);
 
+        let bidi_sample = "hello\u{202E}world";
         let text_bidi = take_json(unsafe {
             totaldrop_mac_inspect_send_text_json(
-                cstr("hello\u{202E}world").as_ptr(),
+                bidi_sample.as_ptr().cast::<c_char>(),
+                u64::try_from(bidi_sample.len()).unwrap(),
                 cstr("[\"en-US\"]").as_ptr(),
                 cstr("en_US").as_ptr(),
             )
@@ -1903,10 +1916,24 @@ mod tests {
         assert_eq!(text_bidi["has_hidden_controls"], true);
         assert!(text_bidi["hidden_controls_message"].is_string());
 
+        let nul_sample = "A\0\u{202E}B";
+        let text_nul = take_json(unsafe {
+            totaldrop_mac_inspect_send_text_json(
+                nul_sample.as_ptr().cast::<c_char>(),
+                u64::try_from(nul_sample.len()).unwrap(),
+                cstr("[\"en-US\"]").as_ptr(),
+                cstr("en_US").as_ptr(),
+            )
+        });
+        assert_eq!(text_nul["ok"], true);
+        assert_eq!(text_nul["byte_len"], 6);
+        assert_eq!(text_nul["has_hidden_controls"], true);
+
         let too_big = "a".repeat(usize::try_from(totaldrop_core::MAX_TEXT).unwrap() + 1);
         let text_big = take_json(unsafe {
             totaldrop_mac_inspect_send_text_json(
-                cstr(&too_big).as_ptr(),
+                too_big.as_ptr().cast::<c_char>(),
+                u64::try_from(too_big.len()).unwrap(),
                 cstr("[\"en-US\"]").as_ptr(),
                 cstr("en_US").as_ptr(),
             )

@@ -107,7 +107,14 @@ if [[ "${MACOS_SANDBOX_PROFILE:-0}" == "1" ]]; then
   exit 1
 fi
 
-APP_ENTITLEMENTS="${SCRIPT_DIR}/entitlements-direct.plist"
+APP_ENTITLEMENTS="${TMP_ENT_DIR}/app.entitlements.plist"
+embed_and_verify_profile \
+  "${APPLE_APP_PROVISIONING_PROFILE:-}" \
+  "${APP_BUNDLE}" \
+  "app.totaldrop.mac" \
+  "TotalDrop.app" \
+  "${SCRIPT_DIR}/entitlements-direct.plist" \
+  "${APP_ENTITLEMENTS}"
 
 if [[ -d "${EXT_BUNDLE}" ]]; then
   if [[ -n "${APPLE_EXT_PROVISIONING_PROFILE:-}" ]]; then
