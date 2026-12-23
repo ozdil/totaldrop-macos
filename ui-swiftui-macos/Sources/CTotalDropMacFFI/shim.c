@@ -129,10 +129,12 @@ char *totaldrop_mac_validate_destination_json(
 
 char *totaldrop_mac_inspect_send_text_json(
     const char *raw_text,
+    uint64_t text_len,
     const char *preferred_langs_json,
     const char *numeric_locale
 ) {
     (void)raw_text;
+    (void)text_len;
     (void)preferred_langs_json;
     (void)numeric_locale;
     abort();

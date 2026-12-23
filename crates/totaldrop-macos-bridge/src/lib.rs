@@ -920,10 +920,7 @@ fn is_valid_ipv6_literal(host: &str) -> bool {
 }
 
 fn is_loopback_host(host: &str) -> bool {
-    host.eq_ignore_ascii_case("localhost")
-        || host
-            .parse::<std::net::IpAddr>()
-            .is_ok_and(|ip| ip.is_loopback())
+    host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1" || host == "::1"
 }
 
 fn validate_ws_authority(rest: &str, loopback_only: bool) -> bool {
@@ -1738,8 +1735,6 @@ mod tests {
 
         for loopback_url in [
             "ws://127.0.0.1:45123",
-            "ws://127.0.0.2:45123",
-            "ws://127.255.255.254:45123",
             "ws://[::1]:45123",
             "ws://localhost:45123",
         ] {
@@ -1753,6 +1748,19 @@ mod tests {
             assert!(
                 validate_transfer_config(&loopback, &bundle).ok,
                 "expected loopback {loopback_url} to be accepted"
+            );
+        }
+        for rejected_loopback in ["ws://127.0.0.2:45123", "ws://127.255.255.254:45123"] {
+            let cfg = MacTransferConfig {
+                server: rejected_loopback.to_owned(),
+                relay: String::new(),
+                stun: String::new(),
+                privacy_mode: false,
+                stronger_code: false,
+            };
+            assert!(
+                !validate_transfer_config(&cfg, &bundle).ok,
+                "expected {rejected_loopback} to match core rendezvous::check_url and be rejected"
             );
         }
 

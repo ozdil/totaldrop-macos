@@ -332,9 +332,13 @@ def load_and_validate(l10n_dir: Path) -> tuple[CatalogBundle | None, list[str]]:
                         f"(expected {sorted(expected_ph)}, got {sorted(actual_ph)})"
                     )
                 for crit_ph in CRITICAL_PLACEHOLDERS & expected_ph:
-                    if f"{{{crit_ph}}}" not in text:
+                    token = f"{{{crit_ph}}}"
+                    expected_count = template[key].count(token)
+                    actual_count = text.count(token)
+                    if actual_count != expected_count:
                         errors.append(
-                            f"{domain}/{tag} `{key}`: missing literal critical placeholder `{{{crit_ph}}}`"
+                            f"{domain}/{tag} `{key}`: critical placeholder `{token}` count mismatch "
+                            f"(expected {expected_count}, got {actual_count})"
                         )
 
     all_en_keys = set(domain_maps["app"].get(TEMPLATE_LOCALE, {})) | set(
@@ -441,7 +445,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.write:
         args.xcstrings.parent.mkdir(parents=True, exist_ok=True)
         args.xcstrings.write_text(expected_text, encoding="utf-8")
-        print(f"wrote {args.xcstrings.relative_to(REPO_ROOT)}")
+        try:
+            display_path = args.xcstrings.relative_to(REPO_ROOT)
+        except ValueError:
+            display_path = args.xcstrings
+        print(f"wrote {display_path}")
 
     if args.check:
         if not args.xcstrings.is_file():

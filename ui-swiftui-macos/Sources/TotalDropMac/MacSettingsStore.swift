@@ -82,7 +82,13 @@ public final class MacSettingsStore: @unchecked Sendable {
                 ?? MacSettingsSnapshot.defaultStunServer
             let privacyMode = defaults.bool(forKey: Key.privacyMode)
             let strongerCode = defaults.bool(forKey: Key.strongerCode)
-            let destPath = nonEmptyString(forKey: Key.destinationFolderPath) ?? defaultDest
+            let rawDest = defaults.string(forKey: Key.destinationFolderPath)
+            let destPath: String
+            if let rawDest, !rawDest.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                destPath = rawDest
+            } else {
+                destPath = defaultDest
+            }
             let langOverride = nonEmptyString(forKey: Key.preferredLanguageOverride)
 
             return MacSettingsSnapshot(

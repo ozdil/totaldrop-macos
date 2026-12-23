@@ -196,10 +196,15 @@ def verify_bundle(
     verify_macho_magic(ext_exe_path, "FinderShareExtension")
     verify_icns(icns_path)
 
-    xc = json.loads(xcstrings_path.read_text(encoding="utf-8"))
-    ver_locs = xc.get("strings", {}).get("verificationTitle", {}).get("localizations", {})
-    if len(ver_locs) < 35:
-        raise ValueError(f"Localizable.xcstrings verificationTitle locales={len(ver_locs)} < 35")
+    parity_script = Path(__file__).resolve().parent / "check-xcstrings-parity.py"
+    parity_proc = subprocess.run(
+        [sys.executable, str(parity_script), "--check", "--xcstrings", str(xcstrings_path)],
+        capture_output=True,
+        text=True,
+    )
+    if parity_proc.returncode != 0:
+        detail = (parity_proc.stderr or parity_proc.stdout).strip()
+        raise ValueError(f"Localizable.xcstrings failed full 35-locale parity check: {detail}")
 
     aasa = json.loads(aasa_path.read_text(encoding="utf-8"))
     app_ids = aasa.get("applinks", {}).get("details", [{}])[0].get("appIDs", [])

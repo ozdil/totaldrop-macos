@@ -452,6 +452,7 @@ public final class MacAppModel {
                 return
             }
             transientBanner = nil
+            phase = .idle
             selectedTab = .receive
             receiveInputCode = displayCode
         case "busy":
@@ -463,6 +464,34 @@ public final class MacAppModel {
         }
     }
 
+    private func finderSkippedNotice(count: Int) -> String {
+        guard count > 0 else { return "" }
+        let raw = t(
+            "shareSkipped",
+            fallback: "{count, plural, =1{One shared item could not be read and was left out.} other{{count} shared items could not be read and were left out.}}"
+        )
+        let selector = count == 1 ? "=1{" : "other{"
+        if let start = raw.range(of: selector) {
+            var cursor = start.upperBound
+            var depth = 1
+            while cursor < raw.endIndex {
+                let ch = raw[cursor]
+                if ch == "{" { depth += 1 }
+                else if ch == "}" {
+                    depth -= 1
+                    if depth == 0 {
+                        return String(raw[start.upperBound..<cursor])
+                            .replacingOccurrences(of: "{count}", with: String(count))
+                    }
+                }
+                cursor = raw.index(after: cursor)
+            }
+        }
+        return count == 1
+            ? "One shared item could not be read and was left out."
+            : "\(count) shared items could not be read and were left out."
+    }
+
     /// Consumes URLs (preferring security-scoped bookmarks) handed off by
     /// `FinderShareExtension` through the shared App Group.
     public func ingestPendingFinderShareHandoff() {
@@ -471,12 +500,20 @@ public final class MacAppModel {
         }
         let bookmarks = defaults.array(forKey: "pendingFinderShareBookmarks") as? [Data]
         let rawStrings = defaults.stringArray(forKey: "pendingFinderShareURLs")
-        guard (bookmarks?.isEmpty == false) || (rawStrings?.isEmpty == false) else {
+        let finderSkipped = max(0, defaults.integer(forKey: "pendingFinderSkippedCount"))
+        let hasPayloads = (bookmarks?.isEmpty == false) || (rawStrings?.isEmpty == false)
+        guard hasPayloads || finderSkipped > 0 else {
             return
         }
         defaults.removeObject(forKey: "pendingFinderShareBookmarks")
         defaults.removeObject(forKey: "pendingFinderShareURLs")
         defaults.removeObject(forKey: "pendingFinderSkippedCount")
+
+        let skippedText = finderSkipped > 0 ? finderSkippedNotice(count: finderSkipped) : nil
+        guard hasPayloads else {
+            transientBanner = skippedText
+            return
+        }
 
         if let bookmarks, !bookmarks.isEmpty {
             var resolved: [URL] = []
@@ -505,13 +542,20 @@ public final class MacAppModel {
                 for url in scoped {
                     securityScopes.acquire(url)
                 }
-                addSharedFileURLs(resolved, verifyOnDisk: true, securityScoped: false)
+                addSharedFileURLs(
+                    resolved,
+                    verifyOnDisk: true,
+                    securityScoped: false,
+                    extraNotice: skippedText
+                )
                 return
             }
         }
         if let rawStrings, !rawStrings.isEmpty {
             let urls = rawStrings.compactMap(URL.init(string:))
-            addSharedFileURLs(urls, verifyOnDisk: true)
+            addSharedFileURLs(urls, verifyOnDisk: true, extraNotice: skippedText)
+        } else if let skippedText {
+            transientBanner = skippedText
         }
     }
 
@@ -561,7 +605,8 @@ public final class MacAppModel {
     public func addSharedFileURLs(
         _ urls: [URL],
         verifyOnDisk: Bool = false,
-        securityScoped: Bool = false
+        securityScoped: Bool = false,
+        extraNotice: String? = nil
     ) {
         if securityScoped {
             for url in urls {
@@ -608,9 +653,18 @@ public final class MacAppModel {
         } else {
             refreshSelectionSummary()
         }
+        if !batch.accepted.isEmpty {
+            phase = .idle
+        }
         selectedTab = .send
         sendTextMode = false
-        transientBanner = batch.notice
+        let combinedNotice = [extraNotice, batch.notice]
+            .compactMap { msg -> String? in
+                guard let msg, !msg.isEmpty else { return nil }
+                return msg
+            }
+            .joined(separator: " ")
+        transientBanner = combinedNotice.isEmpty ? nil : combinedNotice
     }
 
     /// Removes one file from the pending Send list, releases its security-scoped
