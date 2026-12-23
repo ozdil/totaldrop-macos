@@ -6,9 +6,5 @@
   <true/>
   <key>com.apple.security.network.server</key>
   <true/>
-  <key>com.apple.developer.associated-domains</key>
-  <array>
-    <string>applinks:totaldrop.app</string>
-  </array>
 </dict>
 </plist>
