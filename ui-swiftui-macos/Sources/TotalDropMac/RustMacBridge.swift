@@ -967,15 +967,31 @@ public struct LiveRustMacBridge: MacBridgeProtocol, Sendable {
         nowUnixSecs: UInt64
     ) -> RustEncodedHandoff? {
         let itemsJSON = items.isEmpty ? nil : encodeJSONString(items)
+        let textBytes = text.map { Array($0.utf8) } ?? []
         let raw = kind.withCString { kindPtr in
             withOptionalCString(itemsJSON) { itemsPtr in
-                withOptionalCString(text) { textPtr in
+                textBytes.withUnsafeBufferPointer { textBuf in
                     withOptionalCString(url) { urlPtr in
-                        takeRustString(
+                        if let base = textBuf.baseAddress, !textBuf.isEmpty {
+                            return base.withMemoryRebound(to: CChar.self, capacity: textBuf.count) { textPtr in
+                                takeRustString(
+                                    totaldrop_mac_encode_handoff_json(
+                                        kindPtr,
+                                        itemsPtr,
+                                        textPtr,
+                                        UInt64(textBuf.count),
+                                        urlPtr,
+                                        nowUnixSecs
+                                    )
+                                )
+                            }
+                        }
+                        return takeRustString(
                             totaldrop_mac_encode_handoff_json(
                                 kindPtr,
                                 itemsPtr,
-                                textPtr,
+                                nil,
+                                0,
                                 urlPtr,
                                 nowUnixSecs
                             )

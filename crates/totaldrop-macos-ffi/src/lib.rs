@@ -1052,12 +1052,15 @@ pub unsafe extern "C" fn totaldrop_mac_inspect_send_text_json(
 ///
 /// # Safety
 ///
-/// Each non-null pointer must point to a valid NUL-terminated C string.
+/// When `text_len > 0`, `text` must point to at least `text_len` readable UTF-8
+/// bytes (which may contain embedded NUL bytes). Every other non-null pointer
+/// must point to a valid NUL-terminated C string.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn totaldrop_mac_encode_handoff_json(
     kind: *const c_char,
     items_json: *const c_char,
     text: *const c_char,
+    text_len: u64,
     url: *const c_char,
     now_unix_secs: u64,
 ) -> *mut c_char {
@@ -1092,10 +1095,28 @@ pub unsafe extern "C" fn totaldrop_mac_encode_handoff_json(
             },
             None => Vec::new(),
         };
-        // SAFETY: Forwarded from this function's safety contract.
-        let text_opt = match unsafe { read_optional_c_str(text) } {
-            Ok(v) => v,
-            Err(msg) => return error_json("invalid_utf8", Some("errorOther"), msg),
+        let text_opt = if text.is_null() {
+            if text_len > 0 {
+                return error_json(
+                    "invalid_utf8",
+                    Some("errorOther"),
+                    "null text pointer with nonzero length",
+                );
+            }
+            None
+        } else if text_len == 0 {
+            Some("")
+        } else {
+            let Ok(len) = usize::try_from(text_len) else {
+                return error_json("invalid_utf8", Some("errorOther"), "text length overflow");
+            };
+            // SAFETY: Forwarded from this function's safety contract (`text` is
+            // non-null and valid for `len` bytes).
+            let raw_bytes = unsafe { std::slice::from_raw_parts(text.cast::<u8>(), len) };
+            match std::str::from_utf8(raw_bytes) {
+                Ok(s) => Some(s),
+                Err(_) => return error_json("invalid_utf8", Some("errorOther"), "invalid UTF-8"),
+            }
         };
         // SAFETY: Forwarded from this function's safety contract.
         let url_opt = match unsafe { read_optional_c_str(url) } {
@@ -2370,12 +2391,40 @@ mod tests {
                 cstr("files").as_ptr(),
                 cstr(&items_json).as_ptr(),
                 ptr::null(),
+                0,
                 ptr::null(),
                 1_760_000_000,
             )
         });
         assert_eq!(encoded["ok"], true);
         let env_str = encoded["envelope_json"].as_str().unwrap();
+
+        let nul_text = b"A\0B";
+        let nul_encoded = take_json(unsafe {
+            totaldrop_mac_encode_handoff_json(
+                cstr("text").as_ptr(),
+                ptr::null(),
+                nul_text.as_ptr().cast::<c_char>(),
+                nul_text.len() as u64,
+                ptr::null(),
+                1_760_000_000,
+            )
+        });
+        assert_eq!(nul_encoded["ok"], true);
+        let nul_env = nul_encoded["envelope_json"].as_str().unwrap();
+        let nul_ingested = take_json(unsafe {
+            totaldrop_mac_ingest_handoff_json(
+                cstr(nul_env).as_ptr(),
+                cstr("idle").as_ptr(),
+                1_760_000_010,
+                false,
+                cstr("[\"en-US\"]").as_ptr(),
+                cstr("en_US").as_ptr(),
+            )
+        });
+        assert_eq!(nul_ingested["ok"], true);
+        assert_eq!(nul_ingested["outcome"], "open_send_text");
+        assert_eq!(nul_ingested["text"], "A\0B");
 
         let ingested = take_json(unsafe {
             totaldrop_mac_ingest_handoff_json(

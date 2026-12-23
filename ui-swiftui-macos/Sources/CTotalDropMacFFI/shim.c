@@ -144,12 +144,14 @@ char *totaldrop_mac_encode_handoff_json(
     const char *kind,
     const char *items_json,
     const char *text,
+    uint64_t text_len,
     const char *url,
     uint64_t now_unix_secs
 ) {
     (void)kind;
     (void)items_json;
     (void)text;
+    (void)text_len;
     (void)url;
     (void)now_unix_secs;
     abort();

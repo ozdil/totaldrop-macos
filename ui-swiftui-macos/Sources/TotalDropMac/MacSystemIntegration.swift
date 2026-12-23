@@ -209,8 +209,14 @@ public final class MacHandoffStore: @unchecked Sendable {
         defer {
             _ = Darwin.close(fd)
         }
-        // Single-use anti-replay: unlink the entry before returning (even if invalid/oversized).
-        _ = Darwin.unlink(path)
+        // Single-use anti-replay: only consume the envelope if this caller actually unlinks it.
+        if Darwin.unlink(path) != 0 {
+            let err = Darwin.errno
+            if err == EPERM || err == EACCES {
+                return .permissionDenied(path: path)
+            }
+            return .empty
+        }
 
         var st = stat()
         guard Darwin.fstat(fd, &st) == 0,

@@ -62,14 +62,30 @@ private enum ShareExtensionRustBridge {
         let itemsJSON = items.isEmpty
             ? nil
             : (try? JSONEncoder().encode(items)).flatMap { String(data: $0, encoding: .utf8) }
+        let textBytes = text.map { Array($0.utf8) } ?? []
         let raw = kind.withCString { kindPtr in
             withOptionalCString(itemsJSON) { itemsPtr in
-                withOptionalCString(text) { textPtr in
-                    takeRustString(
+                textBytes.withUnsafeBufferPointer { textBuf in
+                    if let base = textBuf.baseAddress, !textBuf.isEmpty {
+                        return base.withMemoryRebound(to: CChar.self, capacity: textBuf.count) { textPtr in
+                            takeRustString(
+                                totaldrop_mac_encode_handoff_json(
+                                    kindPtr,
+                                    itemsPtr,
+                                    textPtr,
+                                    UInt64(textBuf.count),
+                                    nil,
+                                    nowUnixSecs
+                                )
+                            )
+                        }
+                    }
+                    return takeRustString(
                         totaldrop_mac_encode_handoff_json(
                             kindPtr,
                             itemsPtr,
-                            textPtr,
+                            nil,
+                            0,
                             nil,
                             nowUnixSecs
                         )

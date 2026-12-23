@@ -149,12 +149,15 @@ char *totaldrop_mac_inspect_send_text_json(
 /**
  * Encodes a bounded, versioned JSON handoff envelope (`"files"`, `"text"`, or
  * `"url"`) for Finder Share Extension, macOS Services, or Dock drops.
+ * `text` is passed as an explicit UTF-8 byte buffer (`text`, `text_len`) so
+ * embedded NUL bytes are preserved.
  * Caller must free the returned pointer with `totaldrop_mac_string_free`.
  */
 char *totaldrop_mac_encode_handoff_json(
     const char *kind,
     const char *items_json,
     const char *text,
+    uint64_t text_len,
     const char *url,
     uint64_t now_unix_secs
 );
