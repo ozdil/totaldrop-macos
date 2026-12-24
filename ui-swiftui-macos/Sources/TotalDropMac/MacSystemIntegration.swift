@@ -161,10 +161,19 @@ public final class MacHandoffStore: @unchecked Sendable {
     /// Consumes and deletes the pending handoff envelope atomically (single-use anti-replay),
     /// returning `.permissionDenied` if macOS App Data protection refuses access.
     public func consumeEnvelopeDetailed() -> MacHandoffConsumeResult {
+        consumeEnvelopeDetailed(afterClaimForTesting: {})
+    }
+
+    /// Internal testing hook invoked immediately after atomically claiming the pending
+    /// handoff file and before opening/unlinking it. Runs while `lock` is held, so
+    /// callers must not re-enter the same `MacHandoffStore` instance from the hook.
+    internal func consumeEnvelopeDetailed(
+        afterClaimForTesting: () -> Void
+    ) -> MacHandoffConsumeResult {
         lock.withLock {
             var deniedPath: String?
             for candidate in candidateReadURLs {
-                switch Self.consumeFileBounded(at: candidate) {
+                switch Self.consumeFileBounded(at: candidate, afterClaimForTesting: afterClaimForTesting) {
                 case .envelope(let text):
                     return .envelope(text)
                 case .permissionDenied(let path):
@@ -183,7 +192,7 @@ public final class MacHandoffStore: @unchecked Sendable {
     }
 
     /// Consumes and deletes the pending handoff envelope atomically (single-use anti-replay)
-    /// using `O_NOFOLLOW`, `fstat` regular-file + `2 MiB` size cap, and bounded reads.
+    /// using atomic rename claim, `O_NOFOLLOW`, `fstat` regular-file + `2 MiB` size cap, and bounded reads.
     public func consumeEnvelope() -> String? {
         if case .envelope(let text) = consumeEnvelopeDetailed() {
             return text
@@ -191,26 +200,20 @@ public final class MacHandoffStore: @unchecked Sendable {
         return nil
     }
 
-    private static func consumeFileBounded(at url: URL) -> MacHandoffConsumeResult {
+    private static func consumeFileBounded(
+        at url: URL,
+        afterClaimForTesting: () -> Void
+    ) -> MacHandoffConsumeResult {
         let path = url.path
-        let fd = Darwin.open(path, O_RDONLY | O_NOFOLLOW)
-        if fd < 0 {
-            let err = Darwin.errno
-            if err == ELOOP {
-                // Remove symlink placed at the handoff path without following it.
-                _ = Darwin.unlink(path)
-                return .empty
-            }
-            if err == EPERM || err == EACCES {
-                return .permissionDenied(path: path)
-            }
-            return .empty
-        }
-        defer {
-            _ = Darwin.close(fd)
-        }
-        // Single-use anti-replay: only consume the envelope if this caller actually unlinks it.
-        if Darwin.unlink(path) != 0 {
+        let claimedURL = url
+            .deletingLastPathComponent()
+            .appendingPathComponent(".handoff-claimed-\(UUID().uuidString).tmp", isDirectory: false)
+        let claimedPath = claimedURL.path
+
+        // Single-use anti-replay + cross-process race safety: atomically claim the
+        // pending handoff file before opening it so a newer envelope published by
+        // FinderShareExtension at `path` is never unlinked or overwritten.
+        if Darwin.rename(path, claimedPath) != 0 {
             let err = Darwin.errno
             if err == EPERM || err == EACCES {
                 return .permissionDenied(path: path)
@@ -218,10 +221,61 @@ public final class MacHandoffStore: @unchecked Sendable {
             return .empty
         }
 
+        afterClaimForTesting()
+
+        let fd = Darwin.open(claimedPath, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
+        if fd < 0 {
+            let err = Darwin.errno
+            if err == ELOOP {
+                // Remove symlink placed at the handoff path without following it.
+                _ = Darwin.unlink(claimedPath)
+                return .empty
+            }
+            if err == EPERM || err == EACCES {
+                // Atomically restore the unreadable entry only if no newer envelope
+                // has been published at `path` in the meantime.
+                if Darwin.renamex_np(claimedPath, path, UInt32(RENAME_EXCL)) != 0,
+                   Darwin.errno == EEXIST
+                {
+                    if Darwin.unlink(claimedPath) != 0,
+                       Darwin.errno == EPERM || Darwin.errno == EISDIR
+                    {
+                        _ = Darwin.rmdir(claimedPath)
+                    }
+                }
+                return .permissionDenied(path: path)
+            }
+            _ = Darwin.unlink(claimedPath)
+            return .empty
+        }
+        defer {
+            _ = Darwin.close(fd)
+        }
+
         var st = stat()
-        guard Darwin.fstat(fd, &st) == 0,
-              (st.st_mode & S_IFMT) == S_IFREG,
-              st.st_size > 0,
+        let fstatOK = Darwin.fstat(fd, &st) == 0
+        guard fstatOK,
+              (st.st_mode & S_IFMT) == S_IFREG
+        else {
+            if fstatOK && (st.st_mode & S_IFMT) == S_IFDIR {
+                if Darwin.rmdir(claimedPath) != 0 {
+                    _ = Darwin.renamex_np(claimedPath, path, UInt32(RENAME_EXCL))
+                }
+            } else {
+                _ = Darwin.unlink(claimedPath)
+            }
+            return .empty
+        }
+
+        if Darwin.unlink(claimedPath) != 0 {
+            let err = Darwin.errno
+            if err == EPERM || err == EACCES {
+                return .permissionDenied(path: path)
+            }
+            return .empty
+        }
+
+        guard st.st_size > 0,
               st.st_size <= Int64(maxEnvelopeBytes)
         else {
             return .empty
