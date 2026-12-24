@@ -1632,7 +1632,7 @@ struct LinkAndShareTests {
         #expect(model.selectedFiles.map(\.lastPathComponent) == ["dock-drop.txt"])
         #expect(model.phase == .idle)
 
-        let receiveURL = try #require(URL(string: "totaldrop://r#7-harbor-rocket"))
+        let receiveURL = try #require(URL(string: "totaldrop://r/7-harbor-rocket"))
         model.handleOpenedURL(receiveURL, verifyOnDisk: true)
         #expect(model.selectedTab == .receive)
         #expect(model.receiveInputCode == "7-harbor-rocket")
