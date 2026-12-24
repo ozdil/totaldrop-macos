@@ -184,5 +184,11 @@
   "setupBackgroundAutostart": "Buka Automula",
   "setupBackgroundSkip": "Bukan sekarang",
   "settingsBackground": "Pemindahan di latar belakang",
-  "settingsBackgroundOpen": "Tetapan bateri"
+  "settingsBackgroundOpen": "Tetapan bateri",
+  "quitTotalDrop": "Keluar dari TotalDrop",
+  "chooseFolder": "Pilih folder",
+  "settingsRelayServer": "Pelayan geganti",
+  "settingsStunServer": "Pelayan STUN",
+  "launchAtLogin": "Lancarkan semasa log masuk",
+  "launchAtLoginHint": "Pastikan TotalDrop sedia pada bar menu apabila anda log masuk."
 }

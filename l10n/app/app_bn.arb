@@ -184,5 +184,11 @@
   "setupBackgroundAutostart": "অটোস্টার্ট খুলুন",
   "setupBackgroundSkip": "এখন নয়",
   "settingsBackground": "ব্যাকগ্রাউন্ডে ট্রান্সফার",
-  "settingsBackgroundOpen": "ব্যাটারি সেটিংস"
+  "settingsBackgroundOpen": "ব্যাটারি সেটিংস",
+  "quitTotalDrop": "TotalDrop বন্ধ করুন",
+  "chooseFolder": "ফোল্ডার বেছে নিন",
+  "settingsRelayServer": "রিলে সার্ভার",
+  "settingsStunServer": "STUN সার্ভার",
+  "launchAtLogin": "লগইন করলে চালু করুন",
+  "launchAtLoginHint": "সাইন ইন করলে মেনু বারে TotalDrop প্রস্তুত রাখুন।"
 }

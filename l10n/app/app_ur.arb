@@ -184,5 +184,11 @@
   "setupBackgroundAutostart": "آٹو اسٹارٹ کھولیں",
   "setupBackgroundSkip": "ابھی نہیں",
   "settingsBackground": "پس منظر میں منتقلی",
-  "settingsBackgroundOpen": "بیٹری کی ترتیبات"
+  "settingsBackgroundOpen": "بیٹری کی ترتیبات",
+  "quitTotalDrop": "TotalDrop بند کریں",
+  "chooseFolder": "فولڈر منتخب کریں",
+  "settingsRelayServer": "ریلے سرور",
+  "settingsStunServer": "STUN سرور",
+  "launchAtLogin": "لاگ ان پر شروع کریں",
+  "launchAtLoginHint": "سائن ان کرتے وقت TotalDrop کو مینو بار میں تیار رکھیں۔"
 }

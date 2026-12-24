@@ -184,5 +184,11 @@
   "setupBackgroundAutostart": "Mở Tự khởi động",
   "setupBackgroundSkip": "Để sau",
   "settingsBackground": "Truyền ở chế độ nền",
-  "settingsBackgroundOpen": "Cài đặt pin"
+  "settingsBackgroundOpen": "Cài đặt pin",
+  "quitTotalDrop": "Thoát TotalDrop",
+  "chooseFolder": "Chọn thư mục",
+  "settingsRelayServer": "Máy chủ chuyển tiếp",
+  "settingsStunServer": "Máy chủ STUN",
+  "launchAtLogin": "Mở khi đăng nhập",
+  "launchAtLoginHint": "Giữ TotalDrop sẵn sàng trên thanh menu khi bạn đăng nhập."
 }

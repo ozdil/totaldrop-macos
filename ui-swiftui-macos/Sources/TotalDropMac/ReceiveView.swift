@@ -167,7 +167,7 @@ public struct ReceiveView: View {
                     Image(systemName: "folder")
                 }
                 .buttonStyle(.borderless)
-                .accessibilityLabel(model.t("openFolder", fallback: "Open folder"))
+                .accessibilityLabel(model.t("chooseFolder", fallback: "Choose folder"))
 
                 Spacer(minLength: 10)
 
@@ -236,7 +236,7 @@ public struct ReceiveView: View {
                         .lineLimit(1)
                         .truncationMode(.middle)
                     Spacer()
-                    Button(model.t("openFolder", fallback: "Open folder")) {
+                    Button(model.t("chooseFolder", fallback: "Choose folder")) {
                         model.chooseDestinationFolderWithPanel()
                     }
                     .controlSize(.small)

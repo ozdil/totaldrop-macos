@@ -184,5 +184,11 @@
   "setupBackgroundAutostart": "Otomatik başlatmayı aç",
   "setupBackgroundSkip": "Şimdi değil",
   "settingsBackground": "Arka planda aktarım",
-  "settingsBackgroundOpen": "Pil ayarları"
+  "settingsBackgroundOpen": "Pil ayarları",
+  "quitTotalDrop": "TotalDrop'tan çık",
+  "chooseFolder": "Klasör seç",
+  "settingsRelayServer": "Aktarma sunucusu",
+  "settingsStunServer": "STUN sunucusu",
+  "launchAtLogin": "Oturum açıldığında başlat",
+  "launchAtLoginHint": "Oturum açtığınızda TotalDrop'u menü çubuğunda hazır tutun."
 }

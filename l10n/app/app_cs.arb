@@ -184,5 +184,11 @@
   "setupBackgroundAutostart": "Otevřít Automatické spuštění",
   "setupBackgroundSkip": "Teď ne",
   "settingsBackground": "Přenosy na pozadí",
-  "settingsBackgroundOpen": "Nastavení baterie"
+  "settingsBackgroundOpen": "Nastavení baterie",
+  "quitTotalDrop": "Ukončit TotalDrop",
+  "chooseFolder": "Vybrat složku",
+  "settingsRelayServer": "Zprostředkující server",
+  "settingsStunServer": "Server STUN",
+  "launchAtLogin": "Spustit při přihlášení",
+  "launchAtLoginHint": "Ponechat TotalDrop připravený v řádku nabídek po přihlášení."
 }

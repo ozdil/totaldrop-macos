@@ -184,5 +184,11 @@
   "setupBackgroundAutostart": "開啟自動啟動",
   "setupBackgroundSkip": "以後再說",
   "settingsBackground": "背景傳輸",
-  "settingsBackgroundOpen": "電池設定"
+  "settingsBackgroundOpen": "電池設定",
+  "quitTotalDrop": "結束 TotalDrop",
+  "chooseFolder": "選擇資料夾",
+  "settingsRelayServer": "中繼伺服器",
+  "settingsStunServer": "STUN 伺服器",
+  "launchAtLogin": "登入時開啟",
+  "launchAtLoginHint": "登入時在選單列中保持 TotalDrop 就緒。"
 }

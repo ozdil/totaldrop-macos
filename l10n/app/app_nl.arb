@@ -184,5 +184,11 @@
   "setupBackgroundAutostart": "Autostart openen",
   "setupBackgroundSkip": "Niet nu",
   "settingsBackground": "Overdrachten op de achtergrond",
-  "settingsBackgroundOpen": "Batterij-instellingen"
+  "settingsBackgroundOpen": "Batterij-instellingen",
+  "quitTotalDrop": "TotalDrop stoppen",
+  "chooseFolder": "Map kiezen",
+  "settingsRelayServer": "Relayserver",
+  "settingsStunServer": "STUN-server",
+  "launchAtLogin": "Open bij inloggen",
+  "launchAtLoginHint": "Houd TotalDrop klaar in de menubalk wanneer je inlogt."
 }

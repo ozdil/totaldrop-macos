@@ -184,5 +184,11 @@
   "setupBackgroundAutostart": "เปิดการเริ่มอัตโนมัติ",
   "setupBackgroundSkip": "ไว้ทีหลัง",
   "settingsBackground": "การโอนในเบื้องหลัง",
-  "settingsBackgroundOpen": "การตั้งค่าแบตเตอรี่"
+  "settingsBackgroundOpen": "การตั้งค่าแบตเตอรี่",
+  "quitTotalDrop": "ออกจาก TotalDrop",
+  "chooseFolder": "เลือกโฟลเดอร์",
+  "settingsRelayServer": "เซิร์ฟเวอร์รีเลย์",
+  "settingsStunServer": "เซิร์ฟเวอร์ STUN",
+  "launchAtLogin": "เปิดเมื่อเข้าสู่ระบบ",
+  "launchAtLoginHint": "เตรียม TotalDrop ให้พร้อมในแถบเมนูเมื่อคุณเข้าสู่ระบบ"
 }

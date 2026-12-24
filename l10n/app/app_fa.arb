@@ -184,5 +184,11 @@
   "setupBackgroundAutostart": "باز کردن شروع خودکار",
   "setupBackgroundSkip": "اکنون نه",
   "settingsBackground": "انتقال در پس‌زمینه",
-  "settingsBackgroundOpen": "تنظیمات باتری"
+  "settingsBackgroundOpen": "تنظیمات باتری",
+  "quitTotalDrop": "خروج از TotalDrop",
+  "chooseFolder": "انتخاب پوشه",
+  "settingsRelayServer": "سرور رله",
+  "settingsStunServer": "سرور STUN",
+  "launchAtLogin": "اجرا هنگام ورود",
+  "launchAtLoginHint": "TotalDrop را هنگام ورود در نوار منو آماده نگه دارید."
 }

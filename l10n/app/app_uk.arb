@@ -184,5 +184,11 @@
   "setupBackgroundAutostart": "Відкрити автозапуск",
   "setupBackgroundSkip": "Не зараз",
   "settingsBackground": "Передавання у фоні",
-  "settingsBackgroundOpen": "Налаштування батареї"
+  "settingsBackgroundOpen": "Налаштування батареї",
+  "quitTotalDrop": "Вийти з TotalDrop",
+  "chooseFolder": "Вибрати папку",
+  "settingsRelayServer": "Сервер ретрансляції",
+  "settingsStunServer": "Сервер STUN",
+  "launchAtLogin": "Запускати під час входу",
+  "launchAtLoginHint": "Тримати TotalDrop готовим у рядку меню після входу в систему."
 }

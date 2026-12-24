@@ -184,5 +184,11 @@
   "setupBackgroundAutostart": "자동 시작 열기",
   "setupBackgroundSkip": "나중에",
   "settingsBackground": "백그라운드 전송",
-  "settingsBackgroundOpen": "배터리 설정"
+  "settingsBackgroundOpen": "배터리 설정",
+  "quitTotalDrop": "TotalDrop 종료",
+  "chooseFolder": "폴더 선택",
+  "settingsRelayServer": "릴레이 서버",
+  "settingsStunServer": "STUN 서버",
+  "launchAtLogin": "로그인 시 열기",
+  "launchAtLoginHint": "로그인할 때 메뉴 막대에서 TotalDrop을 바로 쓸 수 있게 둡니다."
 }

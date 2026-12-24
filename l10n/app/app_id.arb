@@ -184,5 +184,11 @@
   "setupBackgroundAutostart": "Buka Mulai otomatis",
   "setupBackgroundSkip": "Nanti saja",
   "settingsBackground": "Transfer di latar belakang",
-  "settingsBackgroundOpen": "Setelan baterai"
+  "settingsBackgroundOpen": "Setelan baterai",
+  "quitTotalDrop": "Keluar dari TotalDrop",
+  "chooseFolder": "Pilih folder",
+  "settingsRelayServer": "Server relai",
+  "settingsStunServer": "Server STUN",
+  "launchAtLogin": "Jalankan saat masuk",
+  "launchAtLoginHint": "Siapkan TotalDrop di bar menu saat Anda masuk."
 }

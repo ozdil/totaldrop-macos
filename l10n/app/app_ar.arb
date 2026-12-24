@@ -184,5 +184,11 @@
   "setupBackgroundAutostart": "فتح التشغيل التلقائي",
   "setupBackgroundSkip": "ليس الآن",
   "settingsBackground": "النقل في الخلفية",
-  "settingsBackgroundOpen": "إعدادات البطارية"
+  "settingsBackgroundOpen": "إعدادات البطارية",
+  "quitTotalDrop": "إنهاء TotalDrop",
+  "chooseFolder": "اختيار مجلد",
+  "settingsRelayServer": "خادم الترحيل",
+  "settingsStunServer": "خادم STUN",
+  "launchAtLogin": "التشغيل عند تسجيل الدخول",
+  "launchAtLoginHint": "إبقاء TotalDrop جاهزًا في شريط القوائم عند تسجيل الدخول."
 }
