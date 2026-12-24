@@ -622,6 +622,15 @@ public final class MacAppModel {
             }
         case "open_send_text":
             guard let text = result.text, !text.isEmpty else { return }
+            if phase == .idle && !textPayload.isEmpty {
+                selectedTab = .send
+                sendTextMode = true
+                transientBanner = t(
+                    "sendClipboardKept",
+                    fallback: "The text already typed is kept; the clipboard was not used."
+                )
+                return
+            }
             phase = .idle
             selectedTab = .send
             sendTextMode = true
@@ -640,7 +649,8 @@ public final class MacAppModel {
             transientBanner = result.message
                 ?? t("shareBusy", fallback: "A transfer is still running. Wait for it to finish or stop it, then share again.")
         case "expired":
-            break
+            transientBanner = result.message
+                ?? t("sendAddFailed", fallback: "The files could not be added.")
         default:
             if let message = result.message, !message.isEmpty {
                 transientBanner = message
@@ -1216,6 +1226,7 @@ public final class MacAppModel {
                 eventKind: "done",
                 isSender: activeSessionIsSender,
                 isText: isText,
+                filesFailed: UInt64(max(0, filesFailed)),
                 headline: nil,
                 summary: isText ? nil : resolvedSummary,
                 appIsActive: isAppForegroundProvider(),

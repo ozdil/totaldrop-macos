@@ -400,10 +400,12 @@ fn cap_notification_body(raw: &str, bundle: &MacLocalizationBundle) -> String {
 /// - Never leaks received plaintext contents or English technical errors.
 /// - Reveals/neutralizes hidden Bidi and control characters via Rust.
 #[must_use]
+#[allow(clippy::too_many_arguments)]
 pub fn plan_macos_notification(
     event_kind: MacNotificationEventKind,
     is_sender: bool,
     is_text: bool,
+    files_failed: u64,
     headline: Option<&str>,
     summary: Option<&str>,
     app_is_active: bool,
@@ -439,7 +441,9 @@ pub fn plan_macos_notification(
             }
         }
         MacNotificationEventKind::Done => {
-            let title = if is_sender {
+            let title = if files_failed > 0 {
+                bundle.text("errorOther")
+            } else if is_sender {
                 bundle.text("sendDone")
             } else if is_text {
                 bundle.text("receiveTextDone")
@@ -675,6 +679,7 @@ mod tests {
             MacNotificationEventKind::Done,
             false,
             false,
+            0,
             None,
             Some("Saved to TotalDrop"),
             true,
@@ -687,6 +692,7 @@ mod tests {
             MacNotificationEventKind::Other,
             true,
             false,
+            0,
             None,
             Some("50%"),
             false,
@@ -699,6 +705,7 @@ mod tests {
             MacNotificationEventKind::Done,
             false,
             true,
+            0,
             None,
             Some("SUPER_SECRET_PASSWORD_12345"),
             false,
@@ -706,12 +713,30 @@ mod tests {
         );
         assert!(secret_text_done.should_deliver);
         assert!(!secret_text_done.body.contains("SUPER_SECRET_PASSWORD"));
+        assert_eq!(secret_text_done.title, bundle.text("receiveTextDone"));
+
+        // Partial batch failure must not claim a fully verified transfer in the title.
+        let partial_done = plan_macos_notification(
+            MacNotificationEventKind::Done,
+            false,
+            false,
+            2,
+            None,
+            Some("1 file saved, 2 failed"),
+            false,
+            &bundle,
+        );
+        assert!(partial_done.should_deliver);
+        assert_eq!(partial_done.title, bundle.text("errorOther"));
+        assert_ne!(partial_done.title, bundle.text("receiveDone"));
+        assert_eq!(partial_done.body, "1 file saved, 2 failed");
 
         // Background offer sanitizes Bidi spoofing in summary.
         let offer = plan_macos_notification(
             MacNotificationEventKind::OfferReady,
             false,
             false,
+            0,
             None,
             Some("invoice\u{202E}fdp.app · 2 MB"),
             false,
