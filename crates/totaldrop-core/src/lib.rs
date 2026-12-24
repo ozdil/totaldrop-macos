@@ -431,8 +431,17 @@ impl core::fmt::Debug for PreparedSend {
 
 type ScanOutput = Result<(Vec<transfer::SourceEntry>, usize)>;
 
+struct SignalOnDrop(Option<tokio::sync::oneshot::Sender<()>>);
+
+impl Drop for SignalOnDrop {
+    fn drop(&mut self) {
+        if let Some(tx) = self.0.take() {
+            let _ = tx.send(());
+        }
+    }
+}
+
 struct ScanCleanupGuard {
-    rt: tokio::runtime::Handle,
     stop: Stop,
     handle: Option<tokio::task::JoinHandle<ScanOutput>>,
 }
@@ -450,14 +459,8 @@ impl ScanCleanupGuard {
 
 impl Drop for ScanCleanupGuard {
     fn drop(&mut self) {
-        if let Some(handle) = self.handle.take() {
+        if self.handle.take().is_some() {
             self.stop.stop();
-            if !handle.is_finished() {
-                let waiter = self.rt.spawn(async move {
-                    let _ = handle.await;
-                });
-                self.stop.register_cleanup(waiter);
-            }
         }
     }
 }
@@ -472,9 +475,9 @@ impl PreparedSend {
     /// claiming a mailbox.
     ///
     /// Scanning runs on a blocking worker and is awaited until it exits rather
-    /// than detached; if this future is dropped or aborted mid-scan, the
-    /// blocking task is signalled via `stop` and registered with
-    /// [`Stop::wait_cleanup`].
+    /// than detached; a cleanup waiter is registered on [`Stop::wait_cleanup`]
+    /// for the lifetime of the scan, and dropping or aborting this future
+    /// mid-scan signals `stop` immediately.
     pub async fn new_with(opts: &SendOptions, paths: Vec<PathBuf>, stop: &Stop) -> Result<Self> {
         Self::prepare_with_scan(opts, stop, move |scan_stop| {
             transfer::scan_with(&paths, &scan_stop)
@@ -489,17 +492,25 @@ impl PreparedSend {
         if stop.is_stopped() {
             return Err(Error::Stopped);
         }
-        let rt = tokio::runtime::Handle::current();
+        let (done_tx, done_rx) = tokio::sync::oneshot::channel::<()>();
+        let waiter = tokio::spawn(async move {
+            let _ = done_rx.await;
+        });
+        stop.register_cleanup(waiter);
+
         let scan_stop = stop.clone();
         let mut guard = ScanCleanupGuard {
-            rt: rt.clone(),
             stop: stop.clone(),
-            handle: Some(rt.spawn_blocking(move || scan_fn(scan_stop))),
+            handle: Some(tokio::task::spawn_blocking(move || {
+                let _done = SignalOnDrop(Some(done_tx));
+                scan_fn(scan_stop)
+            })),
         };
-        let (entries, skipped) = guard.finish().await?;
+        let scanned = guard.finish().await;
         if stop.is_stopped() {
             return Err(Error::Stopped);
         }
+        let (entries, skipped) = scanned?;
         let prepared = tokio::select! {
             biased;
             () = stop.stopped() => return Err(Error::Stopped),
@@ -1341,5 +1352,100 @@ mod tests {
             .unwrap_err();
         assert!(matches!(err, Error::Stopped));
         accept_task.abort();
+    }
+
+    #[tokio::test]
+    async fn prepared_send_new_with_returns_stopped_over_scan_io_error_after_stop() {
+        let stop = Stop::new();
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let entered_scan = Arc::clone(&entered);
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+
+        let opts = SendOptions::default();
+        let prep_task = tokio::spawn({
+            let stop = stop.clone();
+            async move {
+                PreparedSend::prepare_with_scan(&opts, &stop, move |_| {
+                    entered_scan.notify_one();
+                    let _ = release_rx.recv();
+                    Err(Error::Io(std::io::Error::other("simulated read failure")))
+                })
+                .await
+            }
+        });
+
+        tokio::time::timeout(Duration::from_secs(5), entered.notified())
+            .await
+            .unwrap();
+        stop.stop();
+        let _ = release_tx.send(());
+
+        let err = tokio::time::timeout(Duration::from_secs(5), prep_task)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap_err();
+        assert!(
+            matches!(err, Error::Stopped),
+            "expected Error::Stopped when Stop fired before scan I/O error returned, got {err:?}"
+        );
+
+        let unstopped = Stop::new();
+        let io_err = PreparedSend::prepare_with_scan(&SendOptions::default(), &unstopped, |_| {
+            Err(Error::Io(std::io::Error::other("simulated read failure")))
+        })
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(io_err, Error::Io(_)),
+            "expected Error::Io without Stop, got {io_err:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn prepared_send_new_with_wait_cleanup_waits_for_live_scan_before_drop() {
+        let stop = Stop::new();
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let entered_scan = Arc::clone(&entered);
+        let exited = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let exited_scan = Arc::clone(&exited);
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+
+        let opts = SendOptions::default();
+        let prep_task = tokio::spawn({
+            let stop = stop.clone();
+            async move {
+                PreparedSend::prepare_with_scan(&opts, &stop, move |_| {
+                    entered_scan.notify_one();
+                    let _ = release_rx.recv();
+                    exited_scan.store(true, std::sync::atomic::Ordering::SeqCst);
+                    Err(Error::Stopped)
+                })
+                .await
+            }
+        });
+
+        tokio::time::timeout(Duration::from_secs(5), entered.notified())
+            .await
+            .unwrap();
+        stop.stop();
+        let mut waiter = tokio::spawn({
+            let stop = stop.clone();
+            async move { stop.wait_cleanup().await }
+        });
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), &mut waiter)
+                .await
+                .is_err(),
+            "wait_cleanup returned while live scan worker was still running"
+        );
+        let _ = release_tx.send(());
+        tokio::time::timeout(Duration::from_secs(5), waiter)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(exited.load(std::sync::atomic::Ordering::SeqCst));
+        let err = prep_task.await.unwrap().unwrap_err();
+        assert!(matches!(err, Error::Stopped));
     }
 }
