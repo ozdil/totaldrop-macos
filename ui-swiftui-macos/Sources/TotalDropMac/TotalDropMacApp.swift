@@ -218,11 +218,20 @@ public final class MacAppModel {
             persistSettings()
         }
     }
-    public var receiveInputCode: String = ""
+    public var receiveInputCode: String = "" {
+        didSet {
+            if !isApplyingQRImport && receiveInputCode != oldValue {
+                invalidateQRImports()
+            }
+        }
+    }
     public var phase: MacTransferPhase = .idle {
         didSet {
             if !isInitializing {
                 syncSleepAssertion()
+            }
+            if phase != oldValue {
+                invalidateQRImports()
             }
         }
     }
@@ -268,6 +277,8 @@ public final class MacAppModel {
     private var lastHandledURLString: String?
     private var lastHandledURLAt: Date?
     private var isInitializing: Bool = true
+    private var qrImportGeneration: UInt64 = 0
+    private var isApplyingQRImport: Bool = false
 
     public init(
         bridge: any MacBridgeProtocol = LiveRustMacBridge(),
@@ -588,6 +599,7 @@ public final class MacAppModel {
                 return
             }
             transientBanner = nil
+            invalidateQRImports()
             phase = .idle
             selectedTab = .receive
             receiveInputCode = displayCode
@@ -780,6 +792,40 @@ public final class MacAppModel {
     public func extractCodeFromClipboardText(_ rawText: String) -> String? {
         guard let res = bridge.extractClipboardCode(rawText), res.ok else { return nil }
         return res.displayCode
+    }
+
+    /// Advances the QR import generation and returns a single-use token for an async decode.
+    func beginQRImport() -> UInt64 {
+        qrImportGeneration &+= 1
+        return qrImportGeneration
+    }
+
+    /// Invalidates any in-flight QR import (called on edits, pastes, links, unsupported drops, and phase changes).
+    func invalidateQRImports() {
+        qrImportGeneration &+= 1
+    }
+
+    /// Applies an async QR decode result only when `generation` is still current and Receive is idle.
+    @discardableResult
+    func completeQRImport(generation: UInt64, payload: String?) -> Bool {
+        guard phase == .idle, qrImportGeneration == generation else {
+            return false
+        }
+        qrImportGeneration &+= 1
+        guard let payload,
+              let code = extractCodeFromClipboardText(payload)
+        else {
+            transientBanner = t(
+                "receiveQrNotFound",
+                fallback: "There is no TotalDrop code in that image."
+            )
+            return false
+        }
+        transientBanner = nil
+        isApplyingQRImport = true
+        defer { isApplyingQRImport = false }
+        receiveInputCode = code
+        return true
     }
 
     /// Validates Finder, `.fileImporter`, or drag-and-drop `file://` URLs strictly

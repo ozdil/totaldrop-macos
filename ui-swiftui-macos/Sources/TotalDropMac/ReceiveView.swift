@@ -101,6 +101,7 @@ public struct ReceiveView: View {
         .dropDestination(for: URL.self) { items, _ in
             guard model.phase == .idle else { return false }
             guard let imageURL = Self.firstSupportedQRImageURL(from: items) else {
+                model.invalidateQRImports()
                 model.transientBanner = model.t(
                     "receiveQrNotFound",
                     fallback: "There is no TotalDrop code in that image."
@@ -156,6 +157,7 @@ public struct ReceiveView: View {
                 }
 
                 Button {
+                    model.invalidateQRImports()
                     if let pasted = NSPasteboard.general.string(forType: .string) {
                         let trimmed = pasted.trimmingCharacters(in: .whitespacesAndNewlines)
                         if trimmed.isEmpty {
@@ -507,14 +509,21 @@ public struct ReceiveView: View {
     /// Upper bound on QR image bytes read into memory before Vision decoding (`20 MiB`).
     nonisolated static let maxQRImageBytes: Int = 20 * 1024 * 1024
 
-    /// Returns the first local image `file://` URL from a dropped or pasted URL list.
-    /// Remote URLs, directories, and non-image extensions are rejected.
+    /// Returns the first local regular image `file://` URL from a dropped or pasted URL list.
+    /// Remote URLs, directories (including without a trailing slash), symlinks, and non-image
+    /// extensions are rejected. Descriptor-based validation remains enforced in `readBoundedQRImageData`.
     nonisolated static func firstSupportedQRImageURL(from urls: [URL]) -> URL? {
         urls.first { url in
             guard url.isFileURL,
                   !url.path.isEmpty,
                   !url.hasDirectoryPath
             else {
+                return false
+            }
+            var st = stat()
+            if Darwin.lstat(url.path, &st) == 0,
+               (st.st_mode & S_IFMT) != S_IFREG
+            {
                 return false
             }
             let ext = url.pathExtension.lowercased()
@@ -527,28 +536,17 @@ public struct ReceiveView: View {
         }
     }
 
-    /// Reads a local QR image once with `O_NOFOLLOW | O_NONBLOCK`, verifying via `fstat`
-    /// that it is a non-empty regular file within `maxBytes`.
-    nonisolated static func readBoundedQRImageData(
-        from imageURL: URL,
-        maxBytes: Int = maxQRImageBytes
+    /// Reads all bytes from `fd` into memory while enforcing `maxBytes` inside the read loop.
+    nonisolated static func readAllBytesBounded(
+        fd: Int32,
+        maxBytes: Int,
+        reserveHint: Int = 0
     ) -> Data? {
-        guard imageURL.isFileURL, maxBytes > 0 else { return nil }
-        let fd = Darwin.open(imageURL.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
-        guard fd >= 0 else { return nil }
-        defer { _ = Darwin.close(fd) }
-
-        var st = stat()
-        guard Darwin.fstat(fd, &st) == 0,
-              (st.st_mode & S_IFMT) == S_IFREG,
-              st.st_size > 0,
-              st.st_size <= Int64(maxBytes)
-        else {
-            return nil
-        }
-
+        guard maxBytes > 0 else { return nil }
         var data = Data()
-        data.reserveCapacity(min(Int(st.st_size), maxBytes))
+        if reserveHint > 0 {
+            data.reserveCapacity(min(reserveHint, maxBytes))
+        }
         var chunk = [UInt8](repeating: 0, count: 16_384)
         while true {
             let n: Int = chunk.withUnsafeMutableBytes { buf in
@@ -571,26 +569,45 @@ public struct ReceiveView: View {
         return data.isEmpty ? nil : data
     }
 
+    /// Reads a local QR image once with `O_NOFOLLOW | O_NONBLOCK`, verifying via `fstat`
+    /// that it is a non-empty regular file within `maxBytes`.
+    nonisolated static func readBoundedQRImageData(
+        from imageURL: URL,
+        maxBytes: Int = maxQRImageBytes
+    ) -> Data? {
+        guard imageURL.isFileURL, maxBytes > 0 else { return nil }
+        let fd = Darwin.open(imageURL.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
+        guard fd >= 0 else { return nil }
+        defer { _ = Darwin.close(fd) }
+
+        var st = stat()
+        guard Darwin.fstat(fd, &st) == 0,
+              (st.st_mode & S_IFMT) == S_IFREG,
+              st.st_size > 0,
+              st.st_size <= Int64(maxBytes)
+        else {
+            return nil
+        }
+
+        return readAllBytesBounded(fd: fd, maxBytes: maxBytes, reserveHint: Int(st.st_size))
+    }
+
     private func readQRCode(from imageURL: URL) {
-        let accessed = imageURL.startAccessingSecurityScopedResource()
-        let imageData: Data?
-        do {
-            defer {
-                if accessed {
-                    imageURL.stopAccessingSecurityScopedResource()
-                }
-            }
-            imageData = Self.readBoundedQRImageData(from: imageURL)
-        }
-        guard let imageData else {
-            model.transientBanner = model.t(
-                "receiveQrNotFound",
-                fallback: "There is no TotalDrop code in that image."
-            )
-            return
-        }
+        guard model.phase == .idle else { return }
+        let generation = model.beginQRImport()
         let capturedModel = model
         let decodeTask = Task.detached(priority: .userInitiated) { () -> String? in
+            let accessed = imageURL.startAccessingSecurityScopedResource()
+            let imageData: Data?
+            do {
+                defer {
+                    if accessed {
+                        imageURL.stopAccessingSecurityScopedResource()
+                    }
+                }
+                imageData = Self.readBoundedQRImageData(from: imageURL)
+            }
+            guard let imageData else { return nil }
             let request = VNDetectBarcodesRequest()
             request.symbologies = [.qr]
             let handler = VNImageRequestHandler(data: imageData, options: [:])
@@ -603,18 +620,7 @@ public struct ReceiveView: View {
         }
         Task { @MainActor in
             let payload = await decodeTask.value
-            guard capturedModel.phase == .idle else { return }
-            guard let payload,
-                  let code = capturedModel.extractCodeFromClipboardText(payload)
-            else {
-                capturedModel.transientBanner = capturedModel.t(
-                    "receiveQrNotFound",
-                    fallback: "There is no TotalDrop code in that image."
-                )
-                return
-            }
-            capturedModel.transientBanner = nil
-            capturedModel.receiveInputCode = code
+            capturedModel.completeQRImport(generation: generation, payload: payload)
         }
     }
 }
