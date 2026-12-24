@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import CTotalDropMacFFI
+import Darwin
 import Foundation
 import SwiftUI
 import Testing
@@ -1528,5 +1529,68 @@ struct LinkAndShareTests {
         #expect(model.transientBanner != nil)
         #expect(!(model.transientBanner ?? "").isEmpty)
         #expect(model.phase == .idle)
+    }
+
+    @Test("MacHandoffStore claims atomically so a new envelope published during consumption is preserved")
+    func handoffStoreAtomicClaimPreservesConcurrentEnvelope() throws {
+        let fm = FileManager.default
+        let tempDir = fm.temporaryDirectory
+            .resolvingSymlinksInPath()
+            .appendingPathComponent("totaldrop-handoff-race-\(UUID().uuidString)", isDirectory: true)
+        defer { try? fm.removeItem(at: tempDir) }
+
+        let targetDir = tempDir.appendingPathComponent("TotalDrop", isDirectory: true)
+        let handoffFile = targetDir.appendingPathComponent("handoff.json", isDirectory: false)
+        let hostStore = MacHandoffStore(fileURL: handoffFile)
+        let extensionStore = MacHandoffStore(fileURL: handoffFile)
+
+        let envelopeA = "{\"version\":1,\"kind\":\"text\",\"text\":\"first\"}"
+        let envelopeB = "{\"version\":1,\"kind\":\"text\",\"text\":\"second\"}"
+
+        #expect(extensionStore.writeEnvelope(envelopeA))
+
+        var publishedSecond = false
+        let firstResult = hostStore.consumeEnvelopeDetailed(afterClaimForTesting: {
+            publishedSecond = extensionStore.writeEnvelope(envelopeB)
+        })
+
+        #expect(publishedSecond)
+        #expect(firstResult == .envelope(envelopeA))
+        #expect(fm.fileExists(atPath: handoffFile.path))
+
+        let secondResult = hostStore.consumeEnvelopeDetailed()
+        #expect(secondResult == .envelope(envelopeB))
+        #expect(hostStore.consumeEnvelopeDetailed() == .empty)
+        #expect(try fm.contentsOfDirectory(atPath: targetDir.path).isEmpty)
+    }
+
+    @Test("MacHandoffStore returns permissionDenied without consuming when parent directory denies removal")
+    func handoffStoreReturnsPermissionDeniedWhenParentDeniesRemoval() throws {
+        guard Darwin.geteuid() != 0 else { return }
+
+        let fm = FileManager.default
+        let tempDir = fm.temporaryDirectory
+            .resolvingSymlinksInPath()
+            .appendingPathComponent("totaldrop-handoff-dirperm-\(UUID().uuidString)", isDirectory: true)
+        let targetDir = tempDir.appendingPathComponent("TotalDrop", isDirectory: true)
+        let handoffFile = targetDir.appendingPathComponent("handoff.json", isDirectory: false)
+        defer {
+            try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: targetDir.path)
+            try? fm.removeItem(at: tempDir)
+        }
+
+        let handoffStore = MacHandoffStore(fileURL: handoffFile)
+        let envelope = "{\"version\":1,\"kind\":\"text\",\"text\":\"protected\"}"
+        #expect(handoffStore.writeEnvelope(envelope))
+
+        try fm.setAttributes([.posixPermissions: 0o500], ofItemAtPath: targetDir.path)
+        #expect(handoffStore.consumeEnvelopeDetailed() == .permissionDenied(path: handoffFile.path))
+        #expect(handoffStore.consumeEnvelope() == nil)
+        #expect(fm.fileExists(atPath: handoffFile.path))
+
+        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: targetDir.path)
+        #expect(handoffStore.consumeEnvelopeDetailed() == .envelope(envelope))
+        #expect(handoffStore.consumeEnvelopeDetailed() == .empty)
+        #expect(try fm.contentsOfDirectory(atPath: targetDir.path).isEmpty)
     }
 }
