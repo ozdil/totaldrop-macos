@@ -431,16 +431,6 @@ impl core::fmt::Debug for PreparedSend {
 
 type ScanOutput = Result<(Vec<transfer::SourceEntry>, usize)>;
 
-struct SignalOnDrop(Option<tokio::sync::oneshot::Sender<()>>);
-
-impl Drop for SignalOnDrop {
-    fn drop(&mut self) {
-        if let Some(tx) = self.0.take() {
-            let _ = tx.send(());
-        }
-    }
-}
-
 struct ScanCleanupGuard {
     stop: Stop,
     handle: Option<tokio::task::JoinHandle<ScanOutput>>,
@@ -475,9 +465,9 @@ impl PreparedSend {
     /// claiming a mailbox.
     ///
     /// Scanning runs on a blocking worker and is awaited until it exits rather
-    /// than detached; a cleanup waiter is registered on [`Stop::wait_cleanup`]
-    /// for the lifetime of the scan, and dropping or aborting this future
-    /// mid-scan signals `stop` immediately.
+    /// than detached; a cleanup guard is held for [`Stop::wait_cleanup`] for
+    /// the lifetime of the scan, and dropping or aborting this future mid-scan
+    /// signals `stop` immediately.
     pub async fn new_with(opts: &SendOptions, paths: Vec<PathBuf>, stop: &Stop) -> Result<Self> {
         Self::prepare_with_scan(opts, stop, move |scan_stop| {
             transfer::scan_with(&paths, &scan_stop)
@@ -492,17 +482,12 @@ impl PreparedSend {
         if stop.is_stopped() {
             return Err(Error::Stopped);
         }
-        let (done_tx, done_rx) = tokio::sync::oneshot::channel::<()>();
-        let waiter = tokio::spawn(async move {
-            let _ = done_rx.await;
-        });
-        stop.register_cleanup(waiter);
-
+        let cleanup_guard = stop.begin_cleanup();
         let scan_stop = stop.clone();
         let mut guard = ScanCleanupGuard {
             stop: stop.clone(),
             handle: Some(tokio::task::spawn_blocking(move || {
-                let _done = SignalOnDrop(Some(done_tx));
+                let _cleanup = cleanup_guard;
                 scan_fn(scan_stop)
             })),
         };

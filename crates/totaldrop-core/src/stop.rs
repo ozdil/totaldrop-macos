@@ -4,7 +4,7 @@
 //! Stopping a transfer from another task, so the other side hears about it.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use tokio::sync::Notify;
 
@@ -19,7 +19,19 @@ pub struct Stop(Arc<Inner>);
 struct Inner {
     notify: Notify,
     stopped: AtomicBool,
-    cleanup_tasks: std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>,
+    cleanup_notify: Notify,
+    active_cleanups: AtomicUsize,
+}
+
+/// Guard keeping [`Stop::wait_cleanup`] pending until dropped.
+pub(crate) struct CleanupGuard(Arc<Inner>);
+
+impl Drop for CleanupGuard {
+    fn drop(&mut self) {
+        if self.0.active_cleanups.fetch_sub(1, Ordering::SeqCst) == 1 {
+            self.0.cleanup_notify.notify_waiters();
+        }
+    }
 }
 
 impl Stop {
@@ -52,38 +64,43 @@ impl Stop {
         notified.await;
     }
 
+    /// Marks a background cleanup activity as in flight until the returned
+    /// guard is dropped.
+    pub(crate) fn begin_cleanup(&self) -> CleanupGuard {
+        self.0.active_cleanups.fetch_add(1, Ordering::SeqCst);
+        CleanupGuard(Arc::clone(&self.0))
+    }
+
     /// Records a background cleanup task (such as receive stream shutdown)
     /// that must finish before teardown reports complete.
     pub(crate) fn register_cleanup(&self, handle: tokio::task::JoinHandle<()>) {
         if handle.is_finished() {
             return;
         }
-        let mut tasks = self
-            .0
-            .cleanup_tasks
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        tasks.retain(|h| !h.is_finished());
-        tasks.push(handle);
+        let Ok(rt) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let guard = self.begin_cleanup();
+        rt.spawn(async move {
+            let _guard = guard;
+            let _ = handle.await;
+        });
     }
 
     /// Waits for every background cleanup task registered on this handle.
+    ///
+    /// Cancel-safe and multi-waiter-safe: cancelling or repeating a call never
+    /// discards completion tracking for in-flight cleanup work.
     pub async fn wait_cleanup(&self) {
         loop {
-            let pending = {
-                let mut tasks = self
-                    .0
-                    .cleanup_tasks
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                std::mem::take(&mut *tasks)
-            };
-            if pending.is_empty() {
-                break;
+            let notified = self.0.cleanup_notify.notified();
+            tokio::pin!(notified);
+            // Register before checking, so a completion in between is not missed.
+            notified.as_mut().enable();
+            if self.0.active_cleanups.load(Ordering::SeqCst) == 0 {
+                return;
             }
-            for task in pending {
-                let _ = task.await;
-            }
+            notified.await;
         }
     }
 }
@@ -126,15 +143,84 @@ mod tests {
     #[tokio::test]
     async fn wait_cleanup_awaits_registered_tasks() {
         let stop = Stop::new();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
         let done = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&done);
         let handle = tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(40)).await;
+            let _ = release_rx.await;
             flag.store(true, Ordering::SeqCst);
         });
         stop.register_cleanup(handle);
+        let waiter = tokio::spawn({
+            let s = stop.clone();
+            async move { s.wait_cleanup().await }
+        });
         assert!(!done.load(Ordering::SeqCst));
-        stop.wait_cleanup().await;
+        assert!(!waiter.is_finished());
+        let _ = release_tx.send(());
+        tokio::time::timeout(Duration::from_secs(1), waiter)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(done.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn wait_cleanup_blocks_concurrent_and_retry_waiters_until_exit() {
+        let stop = Stop::new();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+        let done = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&done);
+        let handle = tokio::spawn(async move {
+            let _ = release_rx.await;
+            flag.store(true, Ordering::SeqCst);
+        });
+        stop.register_cleanup(handle);
+
+        let mut first = tokio::spawn({
+            let s = stop.clone();
+            async move { s.wait_cleanup().await }
+        });
+        assert!(
+            tokio::time::timeout(Duration::from_millis(30), &mut first)
+                .await
+                .is_err(),
+            "first wait_cleanup returned while cleanup task was still active"
+        );
+        first.abort();
+        let _ = first.await;
+
+        let mut second = tokio::spawn({
+            let s = stop.clone();
+            async move { s.wait_cleanup().await }
+        });
+        let mut third = tokio::spawn({
+            let s = stop.clone();
+            async move { s.wait_cleanup().await }
+        });
+        assert!(
+            tokio::time::timeout(Duration::from_millis(30), &mut second)
+                .await
+                .is_err(),
+            "retry wait_cleanup returned while cleanup task was still active"
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_millis(30), &mut third)
+                .await
+                .is_err(),
+            "concurrent wait_cleanup returned while cleanup task was still active"
+        );
+        assert!(!done.load(Ordering::SeqCst));
+
+        let _ = release_tx.send(());
+        tokio::time::timeout(Duration::from_secs(1), second)
+            .await
+            .unwrap()
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(1), third)
+            .await
+            .unwrap()
+            .unwrap();
         assert!(done.load(Ordering::SeqCst));
     }
 }
