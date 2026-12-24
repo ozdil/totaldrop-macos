@@ -120,9 +120,38 @@ def verify_native_binary(
             raise ValueError(f"{label} does not reference _NSExtensionMain entry point")
 
 
+DIRECT_APP_ALLOWED_ENTITLEMENTS: frozenset[str] = frozenset(
+    {
+        "com.apple.security.network.client",
+        "com.apple.security.network.server",
+    }
+)
+
+PROFILED_APP_ALLOWED_ENTITLEMENTS: frozenset[str] = DIRECT_APP_ALLOWED_ENTITLEMENTS | frozenset(
+    {
+        "com.apple.security.app-sandbox",
+        "com.apple.security.files.user-selected.read-write",
+        "com.apple.security.files.downloads.read-write",
+        "com.apple.developer.associated-domains",
+        "com.apple.security.application-groups",
+    }
+)
+
+DIRECT_EXT_ALLOWED_ENTITLEMENTS: frozenset[str] = frozenset(
+    {
+        "com.apple.security.app-sandbox",
+    }
+)
+
+PROFILED_EXT_ALLOWED_ENTITLEMENTS: frozenset[str] = DIRECT_EXT_ALLOWED_ENTITLEMENTS | frozenset(
+    {
+        "com.apple.security.application-groups",
+    }
+)
+
 RESTRICTED_PROFILE_ENTITLEMENT_PREFIXES: tuple[str, ...] = (
     "com.apple.security.application-groups",
-    "com.apple.developer.associated-domains",
+    "com.apple.developer.",
     "keychain-access-groups",
 )
 
@@ -131,19 +160,36 @@ def verify_entitlements_profile_pairing(
     bundle_path: Path,
     entitlements: dict[str, object],
     label: str,
+    allowed_unprofiled: frozenset[str] | None = None,
+    allowed_profiled: frozenset[str] | None = None,
+    required_true_entitlements: frozenset[str] = frozenset(),
 ) -> None:
-    """Fail if a bundle claims App Group or other profile-restricted entitlements without Contents/embedded.provisionprofile."""
-    claimed_restricted = [
+    """Validate signed entitlements against an exact allowlist, required flags, and embedded provisioning profile."""
+    for req_key in sorted(required_true_entitlements):
+        if entitlements.get(req_key) is not True:
+            raise ValueError(f"{label} missing required entitlement {req_key}=true")
+
+    profile_path = bundle_path / "Contents" / "embedded.provisionprofile"
+    has_profile = profile_path.is_file() and profile_path.stat().st_size > 0
+
+    claimed_restricted = sorted(
         key
         for key in entitlements
         if any(key.startswith(prefix) for prefix in RESTRICTED_PROFILE_ENTITLEMENT_PREFIXES)
-    ]
-    if claimed_restricted:
-        profile_path = bundle_path / "Contents" / "embedded.provisionprofile"
-        if not profile_path.is_file() or profile_path.stat().st_size == 0:
+    )
+    if claimed_restricted and not has_profile:
+        raise ValueError(
+            f"{label} claims profile-restricted entitlement(s) {claimed_restricted!r} "
+            f"without non-empty {profile_path} (causes amfid SIGKILL on macOS)"
+        )
+
+    allowlist = allowed_profiled if has_profile else allowed_unprofiled
+    if allowlist is not None:
+        unexpected = sorted(key for key in entitlements if key not in allowlist)
+        if unexpected:
             raise ValueError(
-                f"{label} claims profile-restricted entitlement(s) {claimed_restricted!r} "
-                f"without non-empty {profile_path} (causes amfid SIGKILL on macOS)"
+                f"{label} contains unexpected entitlement(s) {unexpected!r} "
+                f"(allowed: {sorted(allowlist)!r}, has_profile={has_profile})"
             )
 
 
@@ -153,6 +199,11 @@ def read_codesign_entitlements(bundle_path: Path) -> dict[str, object]:
         capture_output=True,
         check=False,
     )
+    if proc.returncode != 0:
+        err = proc.stderr.decode("utf-8", errors="replace").strip()
+        out = proc.stdout.decode("utf-8", errors="replace").strip()
+        detail = err or out or f"exit {proc.returncode}"
+        raise ValueError(f"codesign failed to read entitlements for {bundle_path}: {detail}")
     raw = proc.stdout.strip()
     if not raw or b"<plist" not in raw:
         return {}
@@ -301,11 +352,16 @@ def verify_bundle(
             app_bundle,
             read_codesign_entitlements(app_bundle),
             "TotalDrop.app",
+            allowed_unprofiled=DIRECT_APP_ALLOWED_ENTITLEMENTS,
+            allowed_profiled=PROFILED_APP_ALLOWED_ENTITLEMENTS,
         )
         verify_entitlements_profile_pairing(
             ext_root,
             read_codesign_entitlements(ext_root),
             "FinderShareExtension.appex",
+            allowed_unprofiled=DIRECT_EXT_ALLOWED_ENTITLEMENTS,
+            allowed_profiled=PROFILED_EXT_ALLOWED_ENTITLEMENTS,
+            required_true_entitlements=frozenset({"com.apple.security.app-sandbox"}),
         )
 
 
@@ -386,20 +442,104 @@ def run_self_test() -> None:
         direct_ext_ent = plistlib.loads(
             (repo / "target-arm64/FinderShareExtension-entitlements.plist").read_bytes()
         )
-        verify_entitlements_profile_pairing(app, direct_app_ent, "TotalDrop.app")
-        verify_entitlements_profile_pairing(ext_root, direct_ext_ent, "FinderShareExtension.appex")
+        verify_entitlements_profile_pairing(
+            app,
+            direct_app_ent,
+            "TotalDrop.app",
+            allowed_unprofiled=DIRECT_APP_ALLOWED_ENTITLEMENTS,
+            allowed_profiled=PROFILED_APP_ALLOWED_ENTITLEMENTS,
+        )
+        verify_entitlements_profile_pairing(
+            ext_root,
+            direct_ext_ent,
+            "FinderShareExtension.appex",
+            allowed_unprofiled=DIRECT_EXT_ALLOWED_ENTITLEMENTS,
+            allowed_profiled=PROFILED_EXT_ALLOWED_ENTITLEMENTS,
+            required_true_entitlements=frozenset({"com.apple.security.app-sandbox"}),
+        )
+
+        # 1b. Extension without app-sandbox=true MUST fail.
+        try:
+            verify_entitlements_profile_pairing(
+                ext_root,
+                {},
+                "FinderShareExtension.appex",
+                allowed_unprofiled=DIRECT_EXT_ALLOWED_ENTITLEMENTS,
+                allowed_profiled=PROFILED_EXT_ALLOWED_ENTITLEMENTS,
+                required_true_entitlements=frozenset({"com.apple.security.app-sandbox"}),
+            )
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("expected FinderShareExtension without app-sandbox=true to fail")
+
+        # 1c. Unexpected com.apple.developer.* entitlement MUST fail even without matching legacy prefixes.
+        try:
+            verify_entitlements_profile_pairing(
+                app,
+                {"com.apple.developer.icloud-services": ["CloudKit"]},
+                "TotalDrop.app",
+                allowed_unprofiled=DIRECT_APP_ALLOWED_ENTITLEMENTS,
+                allowed_profiled=PROFILED_APP_ALLOWED_ENTITLEMENTS,
+            )
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("expected unprofiled com.apple.developer.icloud-services to fail")
+
+        # 1d. Non-zero codesign exit MUST raise instead of silently returning {}.
+        import os
+
+        fake_bin = Path(tmp) / "fake-bin"
+        fake_bin.mkdir()
+        fake_codesign = fake_bin / "codesign"
+        fake_codesign.write_text("#!/bin/sh\necho 'synthetic codesign error' >&2\nexit 1\n", encoding="utf-8")
+        fake_codesign.chmod(0o755)
+        old_path = os.environ.get("PATH", "")
+        os.environ["PATH"] = f"{fake_bin}:{old_path}"
+        try:
+            try:
+                read_codesign_entitlements(app)
+            except ValueError as exc:
+                if "synthetic codesign error" not in str(exc):
+                    raise AssertionError(f"unexpected codesign error message: {exc}") from exc
+            else:
+                raise AssertionError("expected non-zero codesign exit to raise ValueError")
+        finally:
+            os.environ["PATH"] = old_path
 
         # 2. Opt-in App Group entitlements WITHOUT Contents/embedded.provisionprofile MUST fail.
         sandbox_app_ent = plistlib.loads((repo / "target-arm64/entitlements.plist").read_bytes())
         sandbox_ext_ent = plistlib.loads(
             (repo / "target-arm64/FinderShareExtension.entitlements.plist").read_bytes()
         )
-        for target_bundle, ent_dict, label in (
-            (app, sandbox_app_ent, "TotalDrop.app"),
-            (ext_root, sandbox_ext_ent, "FinderShareExtension.appex"),
+        for target_bundle, ent_dict, label, allow_u, allow_p, req in (
+            (
+                app,
+                sandbox_app_ent,
+                "TotalDrop.app",
+                DIRECT_APP_ALLOWED_ENTITLEMENTS,
+                PROFILED_APP_ALLOWED_ENTITLEMENTS,
+                frozenset(),
+            ),
+            (
+                ext_root,
+                sandbox_ext_ent,
+                "FinderShareExtension.appex",
+                DIRECT_EXT_ALLOWED_ENTITLEMENTS,
+                PROFILED_EXT_ALLOWED_ENTITLEMENTS,
+                frozenset({"com.apple.security.app-sandbox"}),
+            ),
         ):
             try:
-                verify_entitlements_profile_pairing(target_bundle, ent_dict, label)
+                verify_entitlements_profile_pairing(
+                    target_bundle,
+                    ent_dict,
+                    label,
+                    allowed_unprofiled=allow_u,
+                    allowed_profiled=allow_p,
+                    required_true_entitlements=req,
+                )
             except ValueError:
                 pass
             else:
@@ -408,7 +548,14 @@ def run_self_test() -> None:
                 )
             profile_file = target_bundle / "Contents" / "embedded.provisionprofile"
             profile_file.write_bytes(b"synthetic-profile-bytes")
-            verify_entitlements_profile_pairing(target_bundle, ent_dict, label)
+            verify_entitlements_profile_pairing(
+                target_bundle,
+                ent_dict,
+                label,
+                allowed_unprofiled=allow_u,
+                allowed_profiled=allow_p,
+                required_true_entitlements=req,
+            )
             profile_file.unlink()
 
         # Negative test: empty extension MacOS directory must be rejected.

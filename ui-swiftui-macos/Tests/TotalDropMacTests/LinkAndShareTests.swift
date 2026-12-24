@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 The TotalDrop Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import AppKit
 import CTotalDropMacFFI
 import Darwin
 import Foundation
@@ -1592,5 +1593,175 @@ struct LinkAndShareTests {
         #expect(handoffStore.consumeEnvelopeDetailed() == .envelope(envelope))
         #expect(handoffStore.consumeEnvelopeDetailed() == .empty)
         #expect(try fm.contentsOfDirectory(atPath: targetDir.path).isEmpty)
+    }
+
+    @Test("handleOpenedURL routes file URLs to Send and totaldrop URLs to Receive")
+    @MainActor
+    func handleOpenedURLRoutesFileAndSchemeURLs() throws {
+        let store = makeIsolatedStore()
+        defer { store.resetAll() }
+        let mock = MockSessionBridge()
+        let model = MacAppModel(
+            bridge: mock,
+            settingsStore: store,
+            handoffStore: MacHandoffStore(
+                fileURL: FileManager.default.temporaryDirectory
+                    .appendingPathComponent("td-openurl-\(UUID().uuidString).json"),
+                appGroupSuite: nil
+            ),
+            notificationService: MacNotificationService(bridge: mock, isAppBundleRuntime: false),
+            isAppForegroundProvider: { true },
+            preferredLanguages: ["en-US"],
+            numericLocale: "en_US"
+        )
+
+        let fm = FileManager.default
+        let tempDir = fm.temporaryDirectory
+            .resolvingSymlinksInPath()
+            .appendingPathComponent("totaldrop-openurl-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempDir) }
+        let sampleFile = tempDir.appendingPathComponent("dock-drop.txt")
+        try Data("hello".utf8).write(to: sampleFile)
+
+        model.handleOpenedURL(sampleFile, verifyOnDisk: true)
+        #expect(model.selectedTab == .send)
+        #expect(!model.sendTextMode)
+        #expect(model.selectedFiles.map(\.lastPathComponent) == ["dock-drop.txt"])
+        #expect(model.phase == .idle)
+
+        let receiveURL = try #require(URL(string: "totaldrop://r#7-harbor-rocket"))
+        model.handleOpenedURL(receiveURL, verifyOnDisk: true)
+        #expect(model.selectedTab == .receive)
+        #expect(model.receiveInputCode == "7-harbor-rocket")
+    }
+
+    @Test("TotalDropAppDelegate queues file URLs received before attach and opens main window on attach")
+    @MainActor
+    func appDelegateQueuesOpenedFileURLsBeforeAttach() throws {
+        let fm = FileManager.default
+        let tempDir = fm.temporaryDirectory
+            .resolvingSymlinksInPath()
+            .appendingPathComponent("totaldrop-delegate-open-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempDir) }
+        let sampleFile = tempDir.appendingPathComponent("open-with.txt")
+        try Data("payload".utf8).write(to: sampleFile)
+
+        let delegate = TotalDropAppDelegate()
+        var openedWindowCount = 0
+        var activateCount = 0
+        delegate.setMainWindowOpener { openedWindowCount += 1 }
+        delegate.setActivateAppHandlerForTesting { activateCount += 1 }
+
+        delegate.application(NSApplication.shared, open: [sampleFile])
+        #expect(openedWindowCount == 0)
+
+        let store = makeIsolatedStore()
+        defer { store.resetAll() }
+        let mock = MockSessionBridge()
+        let model = MacAppModel(
+            bridge: mock,
+            settingsStore: store,
+            handoffStore: MacHandoffStore(
+                fileURL: tempDir.appendingPathComponent("handoff.json"),
+                appGroupSuite: nil
+            ),
+            notificationService: MacNotificationService(bridge: mock, isAppBundleRuntime: false),
+            isAppForegroundProvider: { true },
+            preferredLanguages: ["en-US"],
+            numericLocale: "en_US"
+        )
+        delegate.attach(model: model)
+
+        #expect(model.selectedTab == .send)
+        #expect(model.selectedFiles.map(\.lastPathComponent) == ["open-with.txt"])
+        #expect(openedWindowCount == 1)
+        #expect(activateCount == 1)
+    }
+
+    @Test("TotalDropServicesProvider queues file and text services before attach and reopens window when attached")
+    @MainActor
+    func servicesProviderQueuesBeforeAttachAndReopensMainWindow() throws {
+        let fm = FileManager.default
+        let tempDir = fm.temporaryDirectory
+            .resolvingSymlinksInPath()
+            .appendingPathComponent("totaldrop-services-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempDir) }
+        let sampleFile = tempDir.appendingPathComponent("service-file.txt")
+        try Data("service-payload".utf8).write(to: sampleFile)
+
+        let filePasteboard = NSPasteboard(name: NSPasteboard.Name("app.totaldrop.mac.tests.files.\(UUID().uuidString)"))
+        defer { filePasteboard.releaseGlobally() }
+        filePasteboard.clearContents()
+        #expect(filePasteboard.writeObjects([sampleFile as NSURL]))
+
+        let textPasteboard = NSPasteboard(name: NSPasteboard.Name("app.totaldrop.mac.tests.text.\(UUID().uuidString)"))
+        defer { textPasteboard.releaseGlobally() }
+        textPasteboard.clearContents()
+        #expect(textPasteboard.setString("Shared via Services", forType: .string))
+
+        var showWindowCount = 0
+        var activateCount = 0
+        let fileService = TotalDropServicesProvider(model: nil, activateApp: { activateCount += 1 })
+        fileService.setShowMainWindowHandler { showWindowCount += 1 }
+        var serviceError: NSString?
+        fileService.sendFilesFromService(filePasteboard, userData: nil, error: &serviceError)
+        #expect(showWindowCount == 0)
+
+        let store = makeIsolatedStore()
+        defer { store.resetAll() }
+        let mock = MockSessionBridge()
+        let fileModel = MacAppModel(
+            bridge: mock,
+            settingsStore: store,
+            handoffStore: MacHandoffStore(
+                fileURL: tempDir.appendingPathComponent("handoff-files.json"),
+                appGroupSuite: nil
+            ),
+            notificationService: MacNotificationService(bridge: mock, isAppBundleRuntime: false),
+            isAppForegroundProvider: { true },
+            preferredLanguages: ["en-US"],
+            numericLocale: "en_US"
+        )
+        fileService.attach(model: fileModel)
+        #expect(fileModel.selectedTab == .send)
+        #expect(!fileModel.sendTextMode)
+        #expect(fileModel.selectedFiles.map(\.lastPathComponent) == ["service-file.txt"])
+        #expect(showWindowCount == 1)
+        #expect(activateCount == 1)
+
+        // Calling again while attached (menu bar app with main window closed) reopens the window.
+        var textShowCount = 0
+        var textActivateCount = 0
+        let textService = TotalDropServicesProvider(model: nil, activateApp: { textActivateCount += 1 })
+        textService.setShowMainWindowHandler { textShowCount += 1 }
+        textService.sendTextFromService(textPasteboard, userData: nil, error: &serviceError)
+
+        let textStore = makeIsolatedStore()
+        defer { textStore.resetAll() }
+        let textModel = MacAppModel(
+            bridge: mock,
+            settingsStore: textStore,
+            handoffStore: MacHandoffStore(
+                fileURL: tempDir.appendingPathComponent("handoff-text.json"),
+                appGroupSuite: nil
+            ),
+            notificationService: MacNotificationService(bridge: mock, isAppBundleRuntime: false),
+            isAppForegroundProvider: { true },
+            preferredLanguages: ["en-US"],
+            numericLocale: "en_US"
+        )
+        textService.attach(model: textModel)
+        #expect(textModel.selectedTab == .send)
+        #expect(textModel.sendTextMode)
+        #expect(textModel.textPayload == "Shared via Services")
+        #expect(textShowCount == 1)
+        #expect(textActivateCount == 1)
+
+        textService.sendTextFromService(textPasteboard, userData: nil, error: &serviceError)
+        #expect(textShowCount == 2)
+        #expect(textActivateCount == 2)
     }
 }

@@ -248,13 +248,14 @@ public final class ShareViewController: NSViewController {
         }
 
         let failureMessage = l10n.strings["sendAddFailed"] ?? "The files could not be added."
-        guard let envelope, Self.writeHandoffEnvelope(envelope) else {
+        guard let envelope, let writtenURL = Self.writeHandoffEnvelopeReturningURL(envelope) else {
             sheetState.errorMessage = failureMessage
             return
         }
         guard let launchURL = URL(string: "totaldrop://share-handoff"),
               NSWorkspace.shared.open(launchURL)
         else {
+            _ = Darwin.unlink(writtenURL.path)
             sheetState.errorMessage = failureMessage
             return
         }
@@ -272,8 +273,20 @@ public final class ShareViewController: NSViewController {
         groupContainerURL: URL? = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: "group.app.totaldrop.mac"),
         appSupportURL: URL? = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
     ) -> Bool {
+        writeHandoffEnvelopeReturningURL(
+            envelopeJSON,
+            groupContainerURL: groupContainerURL,
+            appSupportURL: appSupportURL
+        ) != nil
+    }
+
+    static func writeHandoffEnvelopeReturningURL(
+        _ envelopeJSON: String,
+        groupContainerURL: URL? = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: "group.app.totaldrop.mac"),
+        appSupportURL: URL? = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+    ) -> URL? {
         let data = Data(envelopeJSON.utf8)
-        guard !data.isEmpty, data.count <= maxEnvelopeBytes else { return false }
+        guard !data.isEmpty, data.count <= maxEnvelopeBytes else { return nil }
 
         let fm = FileManager.default
         let fallbackBase = appSupportURL
@@ -292,20 +305,20 @@ public final class ShareViewController: NSViewController {
         candidates.append(fallbackBase)
 
         for base in candidates {
-            if writeEnvelopeData(data, under: base, fileManager: fm) {
-                return true
+            if let target = writeEnvelopeData(data, under: base, fileManager: fm) {
+                return target
             }
         }
-        return false
+        return nil
     }
 
-    private static func writeEnvelopeData(_ data: Data, under base: URL, fileManager fm: FileManager) -> Bool {
+    private static func writeEnvelopeData(_ data: Data, under base: URL, fileManager fm: FileManager) -> URL? {
         let dir = base.appendingPathComponent("TotalDrop", isDirectory: true)
         let target = dir.appendingPathComponent("handoff.json", isDirectory: false)
 
         var dirStat = stat()
         if Darwin.lstat(dir.path, &dirStat) == 0 {
-            guard (dirStat.st_mode & S_IFMT) == S_IFDIR else { return false }
+            guard (dirStat.st_mode & S_IFMT) == S_IFDIR else { return nil }
             _ = Darwin.chmod(dir.path, mode_t(0o700))
         } else {
             do {
@@ -315,19 +328,19 @@ public final class ShareViewController: NSViewController {
                     attributes: [.posixPermissions: 0o700]
                 )
             } catch {
-                return false
+                return nil
             }
             guard Darwin.lstat(dir.path, &dirStat) == 0,
                   (dirStat.st_mode & S_IFMT) == S_IFDIR
             else {
-                return false
+                return nil
             }
             _ = Darwin.chmod(dir.path, mode_t(0o700))
         }
 
         let tmp = dir.appendingPathComponent(".handoff-\(UUID().uuidString).tmp", isDirectory: false)
         let fd = Darwin.open(tmp.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, mode_t(0o600))
-        guard fd >= 0 else { return false }
+        guard fd >= 0 else { return nil }
 
         _ = Darwin.fchmod(fd, mode_t(0o600))
         var written = 0
@@ -348,13 +361,13 @@ public final class ShareViewController: NSViewController {
         let closeOK = Darwin.close(fd) == 0
         guard writeOK && closeOK else {
             _ = Darwin.unlink(tmp.path)
-            return false
+            return nil
         }
         if Darwin.rename(tmp.path, target.path) != 0 {
             _ = Darwin.unlink(tmp.path)
-            return false
+            return nil
         }
-        return true
+        return target
     }
 
     private func cancelExtension() {
