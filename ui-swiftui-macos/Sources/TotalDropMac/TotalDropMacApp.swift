@@ -691,6 +691,16 @@ public final class MacAppModel {
         ingestHandoffEnvelope(envelope, nowUnixSecs: now, verifyOnDisk: false)
     }
 
+    /// Routes URLs delivered via SwiftUI `.onOpenURL`, handling `file://` URLs
+    /// (Dock icon drops and Finder "Open With") alongside `totaldrop://` links.
+    public func handleOpenedURL(_ url: URL, verifyOnDisk: Bool = true) {
+        if url.isFileURL {
+            handleExternalFileURLs([url], verifyOnDisk: verifyOnDisk)
+        } else {
+            handleIncomingURL(url)
+        }
+    }
+
     nonisolated public static func currentUnixSeconds() -> UInt64 {
         let secs = Date().timeIntervalSince1970
         return secs > 0 ? UInt64(secs) : 0
@@ -1366,15 +1376,14 @@ struct TotalDropMacApp: App {
 
     var body: some Scene {
         WindowGroup("TotalDrop", id: "main") {
-            MacRootWindowView(model: model)
+            MacRootWindowView(model: model, appDelegate: appDelegate)
                 .environment(\.layoutDirection, model.layoutDirection)
                 .frame(minWidth: 660, minHeight: 480)
                 .onAppear {
                     appDelegate.attach(model: model)
                 }
                 .onOpenURL { url in
-                    guard !url.isFileURL else { return }
-                    model.handleIncomingURL(url)
+                    model.handleOpenedURL(url, verifyOnDisk: true)
                 }
                 .onContinueUserActivity(NSUserActivityTypeBrowsingWeb) { activity in
                     if let url = activity.webpageURL {
@@ -1401,6 +1410,8 @@ struct TotalDropMacApp: App {
 
 struct MacRootWindowView: View {
     @Bindable var model: MacAppModel
+    var appDelegate: TotalDropAppDelegate? = nil
+    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         NavigationSplitView {
@@ -1463,6 +1474,12 @@ struct MacRootWindowView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(.thinMaterial)
+            }
+        }
+        .onAppear {
+            let opener = openWindow
+            appDelegate?.setMainWindowOpener {
+                opener(id: "main")
             }
         }
     }

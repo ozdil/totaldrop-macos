@@ -428,15 +428,48 @@ public final class MacNotificationService {
 /// "Send with TotalDrop" in Finder and selected text in any macOS app.
 @MainActor
 public final class TotalDropServicesProvider: NSObject {
-    private weak var model: MacAppModel?
+    private enum PendingItem {
+        case files([URL])
+        case text(String)
+    }
 
-    public init(model: MacAppModel?) {
+    private weak var model: MacAppModel?
+    private var pendingItems: [PendingItem] = []
+    private var onShowMainWindow: (@MainActor () -> Void)?
+    private let activateApp: @MainActor () -> Void
+
+    public init(
+        model: MacAppModel?,
+        activateApp: @escaping @MainActor () -> Void = { NSApplication.shared.activate() }
+    ) {
         self.model = model
+        self.activateApp = activateApp
         super.init()
     }
 
-    public func attach(model: MacAppModel) {
+    public func setShowMainWindowHandler(_ handler: (@MainActor () -> Void)?) {
+        onShowMainWindow = handler
+    }
+
+    public func attach(model: MacAppModel, drainPending: Bool = true) {
         self.model = model
+        guard drainPending, !pendingItems.isEmpty else { return }
+        let queued = pendingItems
+        pendingItems.removeAll()
+        for item in queued {
+            switch item {
+            case .files(let urls):
+                model.handleExternalFileURLs(urls, verifyOnDisk: true)
+            case .text(let rawText):
+                model.handleExternalSharedText(rawText)
+            }
+        }
+        presentMainWindow()
+    }
+
+    private func presentMainWindow() {
+        onShowMainWindow?()
+        activateApp()
     }
 
     /// Handles Finder / file-selection Services (`public.file-url`).
@@ -454,8 +487,12 @@ public final class TotalDropServicesProvider: NSObject {
         else {
             return
         }
-        model?.handleExternalFileURLs(urls, verifyOnDisk: true)
-        NSApplication.shared.activate()
+        if let model {
+            model.handleExternalFileURLs(urls, verifyOnDisk: true)
+            presentMainWindow()
+        } else {
+            pendingItems.append(.files(urls))
+        }
     }
 
     /// Handles selected-text Services (`public.utf8-plain-text`).
@@ -470,8 +507,12 @@ public final class TotalDropServicesProvider: NSObject {
         guard let rawText = pboard.string(forType: .string), !rawText.isEmpty else {
             return
         }
-        model?.handleExternalSharedText(rawText)
-        NSApplication.shared.activate()
+        if let model {
+            model.handleExternalSharedText(rawText)
+            presentMainWindow()
+        } else {
+            pendingItems.append(.text(rawText))
+        }
     }
 }
 
@@ -482,30 +523,66 @@ public final class TotalDropAppDelegate: NSObject, NSApplicationDelegate {
     private var servicesProvider: TotalDropServicesProvider?
     private weak var model: MacAppModel?
     private var pendingLaunchURLs: [URL] = []
+    private var openWindowHandler: (@MainActor () -> Void)?
+    private var activateAppHandler: @MainActor () -> Void = { NSApplication.shared.activate() }
+
+    public func setMainWindowOpener(_ handler: (@MainActor () -> Void)?) {
+        openWindowHandler = handler
+        ensureServicesProvider().setShowMainWindowHandler { [weak self] in
+            self?.showMainWindow()
+        }
+    }
+
+    public func setActivateAppHandlerForTesting(_ handler: @escaping @MainActor () -> Void) {
+        activateAppHandler = handler
+        ensureServicesProvider().setShowMainWindowHandler { [weak self] in
+            self?.showMainWindow()
+        }
+    }
+
+    public func showMainWindow() {
+        if let openWindowHandler {
+            openWindowHandler()
+        } else if let existing = NSApplication.shared.windows.first(where: { $0.canBecomeMain && !$0.isMiniaturized }) {
+            existing.makeKeyAndOrderFront(nil)
+        } else if let minimized = NSApplication.shared.windows.first(where: { $0.canBecomeMain }) {
+            minimized.deminiaturize(nil)
+            minimized.makeKeyAndOrderFront(nil)
+        }
+        activateAppHandler()
+    }
 
     private func ensureServicesProvider() -> TotalDropServicesProvider {
         if let existing = servicesProvider {
             return existing
         }
-        let created = TotalDropServicesProvider(model: model)
+        let created = TotalDropServicesProvider(
+            model: model,
+            activateApp: { [weak self] in
+                self?.activateAppHandler()
+            }
+        )
+        created.setShowMainWindowHandler { [weak self] in
+            self?.showMainWindow()
+        }
         servicesProvider = created
         return created
     }
 
     public func attach(model: MacAppModel) {
         self.model = model
-        ensureServicesProvider().attach(model: model)
         if !pendingLaunchURLs.isEmpty {
             let queued = pendingLaunchURLs
             pendingLaunchURLs.removeAll()
             routeOpenedURLs(queued)
         }
+        ensureServicesProvider().attach(model: model, drainPending: true)
         model.ingestPendingFinderShareHandoff()
     }
 
     public func attachWithoutIngest(model: MacAppModel) {
         self.model = model
-        ensureServicesProvider().attach(model: model)
+        ensureServicesProvider().attach(model: model, drainPending: false)
     }
 
     public func applicationDidFinishLaunching(_ notification: Notification) {
@@ -567,11 +644,11 @@ public final class TotalDropAppDelegate: NSObject, NSApplicationDelegate {
 
         if !fileURLs.isEmpty {
             model.handleExternalFileURLs(fileURLs, verifyOnDisk: true)
-            NSApplication.shared.activate()
+            showMainWindow()
         }
         for url in otherURLs {
             model.handleIncomingURL(url)
-            NSApplication.shared.activate()
+            showMainWindow()
         }
     }
 }

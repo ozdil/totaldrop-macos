@@ -20,11 +20,12 @@ APP_BUNDLE="${1:-${ROOT_DIR}/dist/arm64/TotalDrop.app}"
 ARTIFACT_PATH="${2:-}"
 
 EXT_BUNDLE="${APP_BUNDLE}/Contents/PlugIns/FinderShareExtension.appex"
+EXT_ENTITLEMENTS="${SCRIPT_DIR}/FinderShareExtension-entitlements.plist"
 
 if [[ -z "${APPLE_DEVELOPER_ID_APPLICATION:-}" ]]; then
   echo "==> [arm64] Applying inside-out ad-hoc signature (ADR 0009 account-free CI mode)"
   if [[ -d "${EXT_BUNDLE}" ]]; then
-    codesign --force --sign - "${EXT_BUNDLE}"
+    codesign --force --entitlements "${EXT_ENTITLEMENTS}" --sign - "${EXT_BUNDLE}"
     codesign --verify --strict --verbose=2 "${EXT_BUNDLE}"
   fi
   codesign --force --sign - "${APP_BUNDLE}"
