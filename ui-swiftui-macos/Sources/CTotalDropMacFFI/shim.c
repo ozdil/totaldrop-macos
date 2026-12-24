@@ -178,6 +178,7 @@ char *totaldrop_mac_plan_notification_json(
     const char *event_kind,
     bool is_sender,
     bool is_text,
+    uint64_t files_failed,
     const char *headline,
     const char *summary,
     bool app_is_active,
@@ -187,6 +188,7 @@ char *totaldrop_mac_plan_notification_json(
     (void)event_kind;
     (void)is_sender;
     (void)is_text;
+    (void)files_failed;
     (void)headline;
     (void)summary;
     (void)app_is_active;

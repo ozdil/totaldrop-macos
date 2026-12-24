@@ -1310,6 +1310,7 @@ pub unsafe extern "C" fn totaldrop_mac_plan_notification_json(
     event_kind: *const c_char,
     is_sender: bool,
     is_text: bool,
+    files_failed: u64,
     headline: *const c_char,
     summary: *const c_char,
     app_is_active: bool,
@@ -1350,6 +1351,7 @@ pub unsafe extern "C" fn totaldrop_mac_plan_notification_json(
             parsed_kind,
             is_sender,
             is_text,
+            files_failed,
             headline_opt,
             summary_opt,
             app_is_active,
@@ -2458,6 +2460,7 @@ mod tests {
                 cstr("done").as_ptr(),
                 false,
                 false,
+                0,
                 ptr::null(),
                 cstr("Saved to TotalDrop").as_ptr(),
                 true,
@@ -2467,11 +2470,29 @@ mod tests {
         });
         assert_eq!(fg_notice["should_deliver"], false);
 
+        let partial_notice = take_json(unsafe {
+            totaldrop_mac_plan_notification_json(
+                cstr("done").as_ptr(),
+                false,
+                false,
+                1,
+                ptr::null(),
+                cstr("1 saved, 1 failed").as_ptr(),
+                false,
+                cstr("[\"en-US\"]").as_ptr(),
+                cstr("en_US").as_ptr(),
+            )
+        });
+        assert_eq!(partial_notice["should_deliver"], true);
+        assert_eq!(partial_notice["title"], "Something went wrong.");
+        assert_eq!(partial_notice["body"], "1 saved, 1 failed");
+
         let bg_notice = take_json(unsafe {
             totaldrop_mac_plan_notification_json(
                 cstr("offer_ready").as_ptr(),
                 false,
                 false,
+                0,
                 ptr::null(),
                 cstr("file\u{202E}fdp.app · 4 kB").as_ptr(),
                 false,

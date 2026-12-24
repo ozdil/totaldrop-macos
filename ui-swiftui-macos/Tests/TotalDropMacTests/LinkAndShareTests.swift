@@ -178,6 +178,7 @@ final class MockSessionBridge: MacBridgeProtocol, @unchecked Sendable {
         eventKind: String,
         isSender: Bool,
         isText: Bool,
+        filesFailed: UInt64,
         headline: String?,
         summary: String?,
         appIsActive: Bool,
@@ -188,6 +189,7 @@ final class MockSessionBridge: MacBridgeProtocol, @unchecked Sendable {
             eventKind: eventKind,
             isSender: isSender,
             isText: isText,
+            filesFailed: filesFailed,
             headline: headline,
             summary: summary,
             appIsActive: appIsActive,
@@ -771,13 +773,13 @@ struct LinkAndShareTests {
         #expect(model.selectedFiles.count == 1)
         #expect(model.transientBanner != nil)
 
-        // Expired handoff envelope (> 120s TTL) is discarded without modifying state.
+        // Expired handoff envelope (> 120s TTL) is discarded without modifying files and shows a notice.
         #expect(handoffStore.writeEnvelope(rawEnvelope))
         model.clearSelectedFiles()
         model.transientBanner = nil
         model.ingestPendingFinderShareHandoff(nowUnixSecs: now + 300, verifyOnDisk: false)
         #expect(model.selectedFiles.isEmpty)
-        #expect(model.transientBanner == nil)
+        #expect(model.transientBanner == model.t("sendAddFailed", fallback: "The files could not be added."))
 
         // External text handoff via Services switches cleanly to Send Text mode and flags Bidi.
         model.handleExternalSharedText("hello\u{202E}service")
@@ -1763,5 +1765,76 @@ struct LinkAndShareTests {
         textService.sendTextFromService(textPasteboard, userData: nil, error: &serviceError)
         #expect(textShowCount == 2)
         #expect(textActivateCount == 2)
+        #expect(textModel.textPayload == "Shared via Services")
+        #expect(textModel.transientBanner == textModel.t("sendClipboardKept", fallback: "The text already typed is kept; the clipboard was not used."))
+    }
+
+    @Test("Partial-failure notifications, idle open_send_text draft protection, and expired handoff notices behave correctly")
+    @MainActor
+    func partialFailureDraftGuardAndExpiredNotice() {
+        let bridge = MockSessionBridge()
+        let service = MacNotificationService(bridge: bridge, isAppBundleRuntime: false)
+        let partial = service.notifyIfAppropriate(
+            eventKind: "done",
+            isSender: false,
+            isText: false,
+            filesFailed: 1,
+            summary: "1 saved, 1 failed",
+            appIsActive: false,
+            preferredLanguages: ["en-US"],
+            numericLocale: "en_US"
+        )
+        #expect(partial?.shouldDeliver == true)
+        #expect(partial?.title == "Something went wrong.")
+        #expect(partial?.body == "1 saved, 1 failed")
+
+        let store = makeIsolatedStore()
+        defer { store.resetAll() }
+        let model = MacAppModel(
+            bridge: bridge,
+            settingsStore: store,
+            notificationService: service,
+            isAppForegroundProvider: { true },
+            preferredLanguages: ["en-US"],
+            numericLocale: "en_US"
+        )
+
+        // Idle non-empty draft is preserved when fresh shared text arrives.
+        model.textPayload = "unsent draft"
+        model.handleExternalSharedText("incoming share")
+        #expect(model.selectedTab == .send)
+        #expect(model.sendTextMode)
+        #expect(model.textPayload == "unsent draft")
+        #expect(model.transientBanner == model.t("sendClipboardKept", fallback: "The text already typed is kept; the clipboard was not used."))
+
+        // Completed session does not treat leftover textPayload as an active unsent draft.
+        model.phase = .completed(
+            summaryText: "Sent",
+            filesFailed: 0,
+            savedFolder: nil,
+            receivedText: nil,
+            sanitizedText: nil,
+            textShortened: false,
+            textHadHiddenControls: false
+        )
+        model.handleExternalSharedText("fresh share after completion")
+        #expect(model.phase == .idle)
+        #expect(model.textPayload == "fresh share after completion")
+        #expect(model.transientBanner == nil)
+
+        // Expired handoff sets a localized notice banner.
+        let now = MacAppModel.currentUnixSeconds()
+        let stale = bridge.encodeHandoff(
+            kind: "text",
+            items: [],
+            text: "stale",
+            url: nil,
+            nowUnixSecs: now > 600 ? now - 600 : 0
+        )
+        #expect(stale?.ok == true)
+        if let envelope = stale?.envelopeJson {
+            model.ingestHandoffEnvelope(envelope, nowUnixSecs: now, verifyOnDisk: false)
+        }
+        #expect(model.transientBanner == model.t("sendAddFailed", fallback: "The files could not be added."))
     }
 }
