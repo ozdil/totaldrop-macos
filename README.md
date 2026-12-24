@@ -23,17 +23,17 @@ Native macOS desktop application for [TotalDrop](https://totaldrop.app), built w
 | Layer | Path | Responsibility |
 | --- | --- | --- |
 | Protocol, Crypto & Core | `crates/totaldrop-{proto,crypto,core,l10n}` | CPace PAKE, QUIC + Noise `XXpsk3` + ML-KEM-768 hybrid transport, STREAM chunk AEAD, BLAKE3 file verification, and 35-language ICU localization (`unsafe_code = "forbid"`) |
-| Safe macOS Rust Bridge | `crates/totaldrop-macos-bridge` | `#![forbid(unsafe_code)]` bridge for `totaldrop://` & Universal Links (`https://totaldrop.app/r#<code>`), Finder `file://` APFS NFD-to-NFC validation, 35-language `Locale.preferredLanguages` negotiation, RTL direction, and regional progress formatting |
+| Safe macOS Rust Bridge | `crates/totaldrop-macos-bridge` | Workspace `unsafe_code = "forbid"` bridge for `totaldrop://` and Universal Link parsing (`https://totaldrop.app/r#<code>`), Finder `file://` APFS NFD-to-NFC validation, 35-language `Locale.preferredLanguages` negotiation, RTL direction, and regional progress formatting |
 | Audited C ABI FFI Layer | `crates/totaldrop-macos-ffi` | Minimal `staticlib` + `rlib` C ABI boundary (`libtotaldrop_macos_ffi.a`, `totaldrop_macos_ffi.h`) with panic guards, 2-thread Tokio session runtime, and NDJSON event stream |
-| Native Swift 6 UI | `ui-swiftui-macos/` | Swift 6 `TotalDropMac` (`CTotalDropMacFFI` + `RustMacBridge`, `NavigationSplitView` vibrancy materials, `MenuBarExtra`, `IOKit` sleep assertion, `Vision` QR reader, `CoreImage` QR generator, Köşe `AppIcon.icns`) and `FinderShareExtension` |
+| Native Swift 6 UI | `ui-swiftui-macos/` | Swift 6 `TotalDropMac` (`CTotalDropMacFFI` + `RustMacBridge`, `NavigationSplitView` vibrancy materials, `MenuBarExtra`, `IOKit` sleep assertion, `Vision` QR picker & drag-and-drop reader, `CoreImage` QR generator, ADR 0030 Beam Drop `AppIcon.icns`) and `FinderShareExtension` |
 | Apple Silicon Unit | `target-arm64/` | Isolated M1–M4 (`aarch64-apple-darwin`) build, ADR 0009 inside-out ad-hoc / Developer ID notarization, UDZO `.dmg` packaging, and Homebrew Cask recipe |
 | Intel Mac Unit | `target-x86_64/` | Isolated Intel (`x86_64-apple-darwin`) build, codesigning/notarization, `.dmg` recipe, and `lipo` universal binary merge |
 
 ## Deep Links & Universal Links
 
-- **Universal Links:** `ui-swiftui-macos/apple-app-site-association` binds `https://totaldrop.app/r#<code>` (`applinks:totaldrop.app`) so the transfer code remains in the client-only URL fragment and is never transmitted in an HTTP request path.
-- **Custom URL Scheme:** `totaldrop://r/<code>` registered in `target-arm64/Info.plist` (`CFBundleURLTypes`).
-- Both routes funnel through `totaldrop_mac_handle_url_json` (`TransferCode::from_link` in Rust), stripping invisible bidi marks, percent-decoding once, and guarding active transfers (`linkBusy`).
+- **Custom URL Scheme (active):** `totaldrop://r/<code>` registered in `target-arm64/Info.plist` (`CFBundleURLTypes`).
+- **Universal Links (deferred to [#25](https://github.com/totaldrop-app/totaldrop-macos/issues/25)):** `https://totaldrop.app/r#<code>` link parsing is already supported in Rust so transfer codes stay in the client-only fragment; the template `ui-swiftui-macos/apple-app-site-association` is not yet published, and enabling `com.apple.developer.associated-domains` (`applinks:totaldrop.app`) on `target-arm64/entitlements-direct.plist` will follow Developer ID provisioning profile setup.
+- Both link routes funnel through `totaldrop_mac_handle_url_json` (`TransferCode::from_link` in Rust), stripping invisible bidi marks, percent-decoding once, filling Receive without auto-connecting (`T19`), and guarding active transfers (`linkBusy`).
 
 ## Verification
 

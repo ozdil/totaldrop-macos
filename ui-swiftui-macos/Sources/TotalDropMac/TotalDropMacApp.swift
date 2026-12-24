@@ -1479,6 +1479,7 @@ struct MacRootWindowView: View {
                     BeamDropMarkView(state: model.phase.beamDropMarkState, size: 22)
                     Text("TotalDrop")
                         .font(.headline)
+                        .accessibilityAddTraits(.isHeader)
                     Spacer()
                 }
                 .padding(.horizontal, 14)
@@ -1509,6 +1510,7 @@ struct MacRootWindowView: View {
                     HStack(spacing: 10) {
                         Image(systemName: "info.circle.fill")
                             .foregroundStyle(.secondary)
+                            .accessibilityHidden(true)
                         Text(banner)
                             .font(.callout)
                             .fixedSize(horizontal: false, vertical: true)

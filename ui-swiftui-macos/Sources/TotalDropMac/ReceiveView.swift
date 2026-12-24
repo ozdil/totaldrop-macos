@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import AppKit
+import Darwin
 import SwiftUI
 import UniformTypeIdentifiers
 import Vision
@@ -11,6 +12,7 @@ public struct ReceiveView: View {
     @Bindable var model: MacAppModel
     @State private var isQRImagePickerPresented = false
     @State private var isStopConfirmPresented = false
+    @State private var isQRDropTargeted = false
 
     public init(model: MacAppModel) {
         self.model = model
@@ -22,6 +24,7 @@ public struct ReceiveView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(model.t("receiveTitle", fallback: "Receive files"))
                         .font(.title2.weight(.semibold))
+                        .accessibilityAddTraits(.isHeader)
                     Text(model.t("receiveCodeHelp", fallback: "Ask the sender for their code."))
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
@@ -95,6 +98,20 @@ public struct ReceiveView: View {
             }
             .padding(24)
         }
+        .dropDestination(for: URL.self) { items, _ in
+            guard model.phase == .idle else { return false }
+            guard let imageURL = Self.firstSupportedQRImageURL(from: items) else {
+                model.transientBanner = model.t(
+                    "receiveQrNotFound",
+                    fallback: "There is no TotalDrop code in that image."
+                )
+                return false
+            }
+            readQRCode(from: imageURL)
+            return true
+        } isTargeted: { targeted in
+            isQRDropTargeted = targeted && model.phase == .idle
+        }
         .fileImporter(
             isPresented: $isQRImagePickerPresented,
             allowedContentTypes: [.image],
@@ -121,6 +138,7 @@ public struct ReceiveView: View {
         VStack(alignment: .leading, spacing: 14) {
             Text(model.t("receiveCodeLabel", fallback: "Code"))
                 .font(.headline)
+                .accessibilityAddTraits(.isHeader)
 
             HStack(spacing: 10) {
                 TextField(
@@ -131,17 +149,32 @@ public struct ReceiveView: View {
                 .font(.system(.body, design: .monospaced))
                 .autocorrectionDisabled(true)
                 .environment(\.layoutDirection, .leftToRight)
+                .accessibilityLabel(model.t("receiveCodeLabel", fallback: "Code"))
+                .accessibilityHint(model.t("receiveCodeHelp", fallback: "Ask the sender for their code."))
                 .onSubmit {
                     model.startReceiveConnection()
                 }
 
                 Button {
                     if let pasted = NSPasteboard.general.string(forType: .string) {
-                        if let extracted = model.extractCodeFromClipboardText(pasted) {
+                        let trimmed = pasted.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if trimmed.isEmpty {
+                            model.transientBanner = model.t(
+                                "sendClipboardEmpty",
+                                fallback: "The clipboard holds no text."
+                            )
+                        } else if let extracted = model.extractCodeFromClipboardText(pasted) {
+                            model.transientBanner = nil
                             model.receiveInputCode = extracted
                         } else {
-                            model.receiveInputCode = pasted.trimmingCharacters(in: .whitespacesAndNewlines)
+                            model.transientBanner = nil
+                            model.receiveInputCode = trimmed
                         }
+                    } else {
+                        model.transientBanner = model.t(
+                            "sendClipboardEmpty",
+                            fallback: "The clipboard holds no text."
+                        )
                     }
                 } label: {
                     Label(model.t("receivePaste", fallback: "Paste"), systemImage: "doc.on.clipboard")
@@ -183,7 +216,17 @@ public struct ReceiveView: View {
             }
         }
         .padding(18)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+        .background(
+            RoundedRectangle(cornerRadius: 12)
+                .fill(.regularMaterial)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12)
+                        .strokeBorder(
+                            isQRDropTargeted ? Color.accentColor : Color.clear,
+                            style: StrokeStyle(lineWidth: 2, dash: [6])
+                        )
+                )
+        )
     }
 
     private func connectingCard(code: String) -> some View {
@@ -218,6 +261,7 @@ public struct ReceiveView: View {
         VStack(alignment: .leading, spacing: 14) {
             Text(headline)
                 .font(.title3.weight(.semibold))
+                .accessibilityAddTraits(.isHeader)
 
             Text(summaryLine)
                 .font(.subheadline)
@@ -323,6 +367,7 @@ public struct ReceiveView: View {
             Text(model.t("verificationTitle", fallback: "Verification words"))
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
+                .accessibilityAddTraits(.isHeader)
             Text(words.joined(separator: " · "))
                 .font(.headline.monospaced())
                 .textSelection(.enabled)
@@ -354,6 +399,7 @@ public struct ReceiveView: View {
                 )
                 .font(.title3.weight(.semibold))
                 .foregroundStyle(.orange)
+                .accessibilityAddTraits(.isHeader)
             } else {
                 HStack(spacing: 10) {
                     BeamDropMarkView(state: .completed, size: 28)
@@ -363,6 +409,7 @@ public struct ReceiveView: View {
                             : model.t("receiveDone", fallback: "Received and verified")
                     )
                     .font(.title3.weight(.semibold))
+                    .accessibilityAddTraits(.isHeader)
                 }
             }
 
@@ -427,6 +474,7 @@ public struct ReceiveView: View {
                 .font(.headline)
                 .foregroundStyle(.red)
                 .fixedSize(horizontal: false, vertical: true)
+                .accessibilityAddTraits(.isHeader)
             if let cause {
                 Text(cause)
                     .font(.callout)
@@ -456,30 +504,117 @@ public struct ReceiveView: View {
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
     }
 
-    private func readQRCode(from imageURL: URL) {
-        let accessed = imageURL.startAccessingSecurityScopedResource()
-        defer {
-            if accessed {
-                imageURL.stopAccessingSecurityScopedResource()
+    /// Upper bound on QR image bytes read into memory before Vision decoding (`20 MiB`).
+    nonisolated static let maxQRImageBytes: Int = 20 * 1024 * 1024
+
+    /// Returns the first local image `file://` URL from a dropped or pasted URL list.
+    /// Remote URLs, directories, and non-image extensions are rejected.
+    nonisolated static func firstSupportedQRImageURL(from urls: [URL]) -> URL? {
+        urls.first { url in
+            guard url.isFileURL,
+                  !url.path.isEmpty,
+                  !url.hasDirectoryPath
+            else {
+                return false
+            }
+            let ext = url.pathExtension.lowercased()
+            guard !ext.isEmpty,
+                  let type = UTType(filenameExtension: ext)
+            else {
+                return false
+            }
+            return type.conforms(to: .image)
+        }
+    }
+
+    /// Reads a local QR image once with `O_NOFOLLOW | O_NONBLOCK`, verifying via `fstat`
+    /// that it is a non-empty regular file within `maxBytes`.
+    nonisolated static func readBoundedQRImageData(
+        from imageURL: URL,
+        maxBytes: Int = maxQRImageBytes
+    ) -> Data? {
+        guard imageURL.isFileURL, maxBytes > 0 else { return nil }
+        let fd = Darwin.open(imageURL.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
+        guard fd >= 0 else { return nil }
+        defer { _ = Darwin.close(fd) }
+
+        var st = stat()
+        guard Darwin.fstat(fd, &st) == 0,
+              (st.st_mode & S_IFMT) == S_IFREG,
+              st.st_size > 0,
+              st.st_size <= Int64(maxBytes)
+        else {
+            return nil
+        }
+
+        var data = Data()
+        data.reserveCapacity(min(Int(st.st_size), maxBytes))
+        var chunk = [UInt8](repeating: 0, count: 16_384)
+        while true {
+            let n: Int = chunk.withUnsafeMutableBytes { buf in
+                guard let basePtr = buf.baseAddress else { return -1 }
+                return Darwin.read(fd, basePtr, buf.count)
+            }
+            if n > 0 {
+                if n > maxBytes - data.count {
+                    return nil
+                }
+                data.append(contentsOf: chunk[0..<n])
+            } else if n == 0 {
+                break
+            } else if Darwin.errno == EINTR {
+                continue
+            } else {
+                return nil
             }
         }
-        let request = VNDetectBarcodesRequest()
-        request.symbologies = [.qr]
-        let handler = VNImageRequestHandler(url: imageURL, options: [:])
+        return data.isEmpty ? nil : data
+    }
+
+    private func readQRCode(from imageURL: URL) {
+        let accessed = imageURL.startAccessingSecurityScopedResource()
+        let imageData: Data?
         do {
-            try handler.perform([request])
-            guard let payload = request.results?.compactMap(\.payloadStringValue).first else {
-                model.transientBanner = model.t("receiveQrNotFound", fallback: "There is no TotalDrop code in that image.")
+            defer {
+                if accessed {
+                    imageURL.stopAccessingSecurityScopedResource()
+                }
+            }
+            imageData = Self.readBoundedQRImageData(from: imageURL)
+        }
+        guard let imageData else {
+            model.transientBanner = model.t(
+                "receiveQrNotFound",
+                fallback: "There is no TotalDrop code in that image."
+            )
+            return
+        }
+        let capturedModel = model
+        let decodeTask = Task.detached(priority: .userInitiated) { () -> String? in
+            let request = VNDetectBarcodesRequest()
+            request.symbologies = [.qr]
+            let handler = VNImageRequestHandler(data: imageData, options: [:])
+            do {
+                try handler.perform([request])
+                return request.results?.compactMap(\.payloadStringValue).first
+            } catch {
+                return nil
+            }
+        }
+        Task { @MainActor in
+            let payload = await decodeTask.value
+            guard capturedModel.phase == .idle else { return }
+            guard let payload,
+                  let code = capturedModel.extractCodeFromClipboardText(payload)
+            else {
+                capturedModel.transientBanner = capturedModel.t(
+                    "receiveQrNotFound",
+                    fallback: "There is no TotalDrop code in that image."
+                )
                 return
             }
-            if let code = model.extractCodeFromClipboardText(payload) {
-                model.transientBanner = nil
-                model.receiveInputCode = code
-            } else {
-                model.transientBanner = model.t("receiveQrNotFound", fallback: "There is no TotalDrop code in that image.")
-            }
-        } catch {
-            model.transientBanner = model.t("receiveQrNotFound", fallback: "There is no TotalDrop code in that image.")
+            capturedModel.transientBanner = nil
+            capturedModel.receiveInputCode = code
         }
     }
 }

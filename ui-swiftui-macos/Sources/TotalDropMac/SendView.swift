@@ -85,6 +85,7 @@ public struct SendView: View {
                         : model.t("sendTitle", fallback: "Send files")
                 )
                 .font(.title2.weight(.semibold))
+                .accessibilityAddTraits(.isHeader)
                 Text(
                     model.t(
                         "sameNetworkNote",
@@ -181,6 +182,8 @@ public struct SendView: View {
                     .frame(minHeight: 160)
                     .padding(8)
                     .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+                    .accessibilityLabel(model.t("sendText", fallback: "Send text"))
+                    .accessibilityHint(model.t("sendTextHint", fallback: "Type or paste the text to send"))
 
                 if model.textPayload.isEmpty {
                     Text(model.t("sendTextHint", fallback: "Type or paste the text to send"))
@@ -189,6 +192,7 @@ public struct SendView: View {
                         .padding(.horizontal, 14)
                         .padding(.vertical, 16)
                         .allowsHitTesting(false)
+                        .accessibilityHidden(true)
                 }
             }
 
@@ -288,6 +292,7 @@ public struct SendView: View {
             Text(model.t("sendYourCode", fallback: "Your code"))
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
+                .accessibilityAddTraits(.isHeader)
 
             HStack(alignment: .center, spacing: 20) {
                 VStack(alignment: .leading, spacing: 10) {
@@ -411,6 +416,7 @@ public struct SendView: View {
             Text(model.t("verificationTitle", fallback: "Verification words"))
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
+                .accessibilityAddTraits(.isHeader)
             Text(words.joined(separator: " · "))
                 .font(.headline.monospaced())
                 .textSelection(.enabled)
@@ -434,11 +440,13 @@ public struct SendView: View {
                 )
                 .font(.title3.weight(.semibold))
                 .foregroundStyle(.orange)
+                .accessibilityAddTraits(.isHeader)
             } else {
                 HStack(spacing: 10) {
                     BeamDropMarkView(state: .completed, size: 28)
                     Text(model.t("sendDone", fallback: "Sent and verified"))
                         .font(.title3.weight(.semibold))
+                        .accessibilityAddTraits(.isHeader)
                 }
             }
             Text(summaryText)
@@ -461,6 +469,7 @@ public struct SendView: View {
                 .font(.headline)
                 .foregroundStyle(.red)
                 .fixedSize(horizontal: false, vertical: true)
+                .accessibilityAddTraits(.isHeader)
             if let cause {
                 Text(cause)
                     .font(.callout)
