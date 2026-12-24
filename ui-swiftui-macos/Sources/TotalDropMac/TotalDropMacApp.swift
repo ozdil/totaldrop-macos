@@ -1386,7 +1386,7 @@ struct TotalDropMacApp: App {
     @State private var model = MacAppModel()
 
     var body: some Scene {
-        WindowGroup("TotalDrop", id: "main") {
+        Window("TotalDrop", id: "main") {
             MacRootWindowView(model: model, appDelegate: appDelegate)
                 .environment(\.layoutDirection, model.layoutDirection)
                 .frame(minWidth: 660, minHeight: 480)

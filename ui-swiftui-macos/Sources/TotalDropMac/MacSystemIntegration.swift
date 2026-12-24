@@ -543,17 +543,7 @@ public final class TotalDropAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     public func showMainWindow() {
-        let isAppBundle = Bundle.main.bundleURL.pathExtension.lowercased() == "app"
-        if isAppBundle,
-           let existing = NSApplication.shared.windows.first(where: {
-               $0.identifier?.rawValue == "main" || ($0.canBecomeMain && $0.level == .normal)
-           })
-        {
-            if existing.isMiniaturized {
-                existing.deminiaturize(nil)
-            }
-            existing.makeKeyAndOrderFront(nil)
-        } else if let openWindowHandler {
+        if let openWindowHandler {
             openWindowHandler()
         } else if let existing = NSApplication.shared.windows.first(where: { $0.canBecomeMain && !$0.isMiniaturized }) {
             existing.makeKeyAndOrderFront(nil)
