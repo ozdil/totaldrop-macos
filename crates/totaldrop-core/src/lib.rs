@@ -429,13 +429,86 @@ impl core::fmt::Debug for PreparedSend {
     }
 }
 
+type ScanOutput = Result<(Vec<transfer::SourceEntry>, usize)>;
+
+struct ScanCleanupGuard {
+    rt: tokio::runtime::Handle,
+    stop: Stop,
+    handle: Option<tokio::task::JoinHandle<ScanOutput>>,
+}
+
+impl ScanCleanupGuard {
+    async fn finish(&mut self) -> ScanOutput {
+        let Some(handle) = self.handle.as_mut() else {
+            return Err(Error::Protocol("scan task failed"));
+        };
+        let result = handle.await;
+        self.handle = None;
+        result.map_err(|_| Error::Protocol("scan task failed"))?
+    }
+}
+
+impl Drop for ScanCleanupGuard {
+    fn drop(&mut self) {
+        if let Some(handle) = self.handle.take() {
+            self.stop.stop();
+            if !handle.is_finished() {
+                let waiter = self.rt.spawn(async move {
+                    let _ = handle.await;
+                });
+                self.stop.register_cleanup(waiter);
+            }
+        }
+    }
+}
+
 impl PreparedSend {
     /// Scan and hash `paths`, reserve a nameplate and make a code.
     pub async fn new(opts: &SendOptions, paths: Vec<PathBuf>) -> Result<Self> {
-        let (entries, skipped) = tokio::task::spawn_blocking(move || transfer::scan(&paths))
-            .await
-            .map_err(|_| Error::Protocol("scan task failed"))??;
-        Self::ready(opts, entries, skipped, false).await
+        Self::new_with(opts, paths, &Stop::new()).await
+    }
+
+    /// Like [`PreparedSend::new`], honoring `stop` while scanning files and
+    /// claiming a mailbox.
+    ///
+    /// Scanning runs on a blocking worker and is awaited until it exits rather
+    /// than detached; if this future is dropped or aborted mid-scan, the
+    /// blocking task is signalled via `stop` and registered with
+    /// [`Stop::wait_cleanup`].
+    pub async fn new_with(opts: &SendOptions, paths: Vec<PathBuf>, stop: &Stop) -> Result<Self> {
+        Self::prepare_with_scan(opts, stop, move |scan_stop| {
+            transfer::scan_with(&paths, &scan_stop)
+        })
+        .await
+    }
+
+    async fn prepare_with_scan<F>(opts: &SendOptions, stop: &Stop, scan_fn: F) -> Result<Self>
+    where
+        F: FnOnce(Stop) -> ScanOutput + Send + 'static,
+    {
+        if stop.is_stopped() {
+            return Err(Error::Stopped);
+        }
+        let rt = tokio::runtime::Handle::current();
+        let scan_stop = stop.clone();
+        let mut guard = ScanCleanupGuard {
+            rt: rt.clone(),
+            stop: stop.clone(),
+            handle: Some(rt.spawn_blocking(move || scan_fn(scan_stop))),
+        };
+        let (entries, skipped) = guard.finish().await?;
+        if stop.is_stopped() {
+            return Err(Error::Stopped);
+        }
+        let prepared = tokio::select! {
+            biased;
+            () = stop.stopped() => return Err(Error::Stopped),
+            res = Self::ready(opts, entries, skipped, false) => res?,
+        };
+        if stop.is_stopped() {
+            return Err(Error::Stopped);
+        }
+        Ok(prepared)
     }
 
     /// Like [`PreparedSend::new`], for a text (#313): the receiver shows it
@@ -1066,5 +1139,207 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn prepared_send_new_with_returns_stopped_immediately_when_already_stopped() {
+        let stop = Stop::new();
+        stop.stop();
+        let opts = SendOptions::default();
+        let err = PreparedSend::new_with(&opts, vec![PathBuf::from("/nonexistent")], &stop)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, Error::Stopped),
+            "expected Error::Stopped, got {err:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn prepared_send_new_with_stops_and_registers_cleanup_barrier_on_abort() {
+        let stop = Stop::new();
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let entered_scan = Arc::clone(&entered);
+        let exited = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let exited_scan = Arc::clone(&exited);
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+
+        let opts = SendOptions::default();
+        let prep_task = tokio::spawn({
+            let stop = stop.clone();
+            async move {
+                PreparedSend::prepare_with_scan(&opts, &stop, move |scan_stop| {
+                    entered_scan.notify_one();
+                    let _ = release_rx.recv();
+                    exited_scan.store(true, std::sync::atomic::Ordering::SeqCst);
+                    if scan_stop.is_stopped() {
+                        Err(Error::Stopped)
+                    } else {
+                        Ok((Vec::new(), 0))
+                    }
+                })
+                .await
+            }
+        });
+
+        tokio::time::timeout(Duration::from_secs(5), entered.notified())
+            .await
+            .unwrap();
+        prep_task.abort();
+        let join_err = prep_task.await.unwrap_err();
+        assert!(join_err.is_cancelled());
+        assert!(
+            stop.is_stopped(),
+            "aborting PreparedSend::new_with must signal Stop to the blocking scan thread"
+        );
+
+        let mut waiter = tokio::spawn({
+            let stop = stop.clone();
+            async move { stop.wait_cleanup().await }
+        });
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), &mut waiter)
+                .await
+                .is_err(),
+            "wait_cleanup returned while blocking scan task was still active"
+        );
+        assert!(!exited.load(std::sync::atomic::Ordering::SeqCst));
+
+        let _ = release_tx.send(());
+        tokio::time::timeout(Duration::from_secs(5), waiter)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            exited.load(std::sync::atomic::Ordering::SeqCst),
+            "blocking scan task must have finished before wait_cleanup resolved"
+        );
+    }
+
+    #[tokio::test]
+    async fn prepared_send_new_with_waits_for_blocking_scan_exit_on_stop() {
+        let stop = Stop::new();
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let entered_scan = Arc::clone(&entered);
+        let exited = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let exited_scan = Arc::clone(&exited);
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+
+        let opts = SendOptions::default();
+        let mut prep_task = tokio::spawn({
+            let stop = stop.clone();
+            async move {
+                PreparedSend::prepare_with_scan(&opts, &stop, move |scan_stop| {
+                    entered_scan.notify_one();
+                    let _ = release_rx.recv();
+                    assert!(scan_stop.is_stopped());
+                    exited_scan.store(true, std::sync::atomic::Ordering::SeqCst);
+                    Err(Error::Stopped)
+                })
+                .await
+            }
+        });
+
+        tokio::time::timeout(Duration::from_secs(5), entered.notified())
+            .await
+            .unwrap();
+        stop.stop();
+
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), &mut prep_task)
+                .await
+                .is_err(),
+            "PreparedSend::new_with returned before blocking scan thread exited"
+        );
+        let _ = release_tx.send(());
+        let err = tokio::time::timeout(Duration::from_secs(5), prep_task)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap_err();
+        assert!(matches!(err, Error::Stopped));
+        assert!(exited.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn prepared_send_new_with_registers_cleanup_barrier_on_select_drop() {
+        let stop = Stop::new();
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let entered_scan = Arc::clone(&entered);
+        let exited = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let exited_scan = Arc::clone(&exited);
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+
+        let opts = SendOptions::default();
+        let selected_cancel = tokio::select! {
+            _ = PreparedSend::prepare_with_scan(&opts, &stop, move |scan_stop| {
+                entered_scan.notify_one();
+                let _ = release_rx.recv();
+                exited_scan.store(true, std::sync::atomic::Ordering::SeqCst);
+                if scan_stop.is_stopped() {
+                    Err(Error::Stopped)
+                } else {
+                    Ok((Vec::new(), 0))
+                }
+            }) => false,
+            () = entered.notified() => true,
+        };
+        assert!(selected_cancel);
+        assert!(stop.is_stopped());
+
+        let mut waiter = tokio::spawn({
+            let stop = stop.clone();
+            async move { stop.wait_cleanup().await }
+        });
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), &mut waiter)
+                .await
+                .is_err(),
+            "wait_cleanup returned while select!-dropped blocking scan task was still active"
+        );
+        let _ = release_tx.send(());
+        tokio::time::timeout(Duration::from_secs(5), waiter)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(exited.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn prepared_send_new_with_cancels_rendezvous_allocation_promptly_on_stop() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let accepted = Arc::new(tokio::sync::Notify::new());
+        let accepted_task = Arc::clone(&accepted);
+        let accept_task = tokio::spawn(async move {
+            let Ok((_stream, _)) = listener.accept().await else {
+                return;
+            };
+            accepted_task.notify_one();
+            std::future::pending::<()>().await;
+        });
+
+        let stop = Stop::new();
+        let opts = SendOptions {
+            server: format!("ws://{addr}"),
+            ..SendOptions::default()
+        };
+        let prep_task = tokio::spawn({
+            let stop = stop.clone();
+            async move { PreparedSend::prepare_with_scan(&opts, &stop, |_| Ok((Vec::new(), 0))).await }
+        });
+
+        tokio::time::timeout(Duration::from_secs(5), accepted.notified())
+            .await
+            .unwrap();
+        stop.stop();
+
+        let err = tokio::time::timeout(Duration::from_secs(2), prep_task)
+            .await
+            .expect("PreparedSend::new_with must cancel rendezvous wait promptly on Stop")
+            .unwrap()
+            .unwrap_err();
+        assert!(matches!(err, Error::Stopped));
+        accept_task.abort();
     }
 }

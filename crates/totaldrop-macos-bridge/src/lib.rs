@@ -1326,7 +1326,7 @@ pub fn describe_core_error(
     }
 }
 
-/// Prepares a file-transfer offer via [`totaldrop_core::PreparedSend::new`].
+/// Prepares a file-transfer offer via [`totaldrop_core::PreparedSend::new_with`].
 ///
 /// # Errors
 ///
@@ -1342,11 +1342,7 @@ pub async fn prepare_macos_file_send(
     }
     let opts = config.send_options();
     let paths = files.to_vec();
-    tokio::select! {
-        biased;
-        res = PreparedSend::new(&opts, paths) => res,
-        () = stop.as_core_stop().stopped() => Err(CoreError::Stopped),
-    }
+    PreparedSend::new_with(&opts, paths, stop.as_core_stop()).await
 }
 
 /// Connects to a sender's mailbox and fetches the incoming offer via [`totaldrop_core::IncomingOffer::connect_with`].
@@ -1914,5 +1910,51 @@ mod tests {
                 .format_receive_done_summary("/Users/ada/Downloads\u{202E}", false)
                 .contains("<U+202E>")
         );
+    }
+
+    #[tokio::test]
+    async fn prepare_macos_file_send_honors_stop_handle() {
+        let dir = std::env::temp_dir().join(format!("td-mac-prep-stop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("payload.bin");
+        std::fs::write(&file, b"totaldrop macos test payload").unwrap();
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let accepted = std::sync::Arc::new(tokio::sync::Notify::new());
+        let accepted_task = std::sync::Arc::clone(&accepted);
+        let accept_task = tokio::spawn(async move {
+            let Ok((_stream, _)) = listener.accept().await else {
+                return;
+            };
+            accepted_task.notify_one();
+            std::future::pending::<()>().await;
+        });
+
+        let config = MacTransferConfig {
+            server: format!("ws://{addr}"),
+            ..MacTransferConfig::default()
+        };
+        let stop = MacStopHandle::new();
+        let prep_task = tokio::spawn({
+            let stop = stop.clone();
+            let files = vec![file];
+            async move { prepare_macos_file_send(&config, &files, &stop).await }
+        });
+
+        tokio::time::timeout(std::time::Duration::from_secs(5), accepted.notified())
+            .await
+            .unwrap();
+        stop.cancel();
+
+        let err = tokio::time::timeout(std::time::Duration::from_secs(2), prep_task)
+            .await
+            .expect("prepare_macos_file_send must stop promptly")
+            .unwrap()
+            .unwrap_err();
+        assert!(matches!(err, CoreError::Stopped));
+        accept_task.abort();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -5,7 +5,7 @@
 //! on data streams, verification and atomic placement.
 
 use std::collections::HashSet;
-use std::io::Read as _;
+use std::io::Read;
 #[cfg(unix)]
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
@@ -331,9 +331,12 @@ fn changed_after_scan(path: &Path) -> Error {
     )))
 }
 
-fn read_chunk(file: &mut std::fs::File, buf: &mut [u8]) -> std::io::Result<usize> {
+fn read_chunk<R: Read>(file: &mut R, buf: &mut [u8], stop: &Stop) -> Result<usize> {
     let mut filled = 0usize;
     while filled < buf.len() {
+        if stop.is_stopped() {
+            return Err(Error::Stopped);
+        }
         let Some(rest) = buf.get_mut(filled..) else {
             break;
         };
@@ -341,7 +344,7 @@ fn read_chunk(file: &mut std::fs::File, buf: &mut [u8]) -> std::io::Result<usize
             Ok(0) => break,
             Ok(n) => filled = filled.saturating_add(n),
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(e) => return Err(e),
+            Err(e) => return Err(Error::Io(e)),
         }
     }
     Ok(filled)
@@ -350,7 +353,11 @@ fn read_chunk(file: &mut std::fs::File, buf: &mut [u8]) -> std::io::Result<usize
 fn scan_file(
     path: &Path,
     lmeta: &std::fs::Metadata,
+    stop: &Stop,
 ) -> Result<(u64, [u8; 32], Option<u64>, ScannedFile)> {
+    if stop.is_stopped() {
+        return Err(Error::Stopped);
+    }
     if !lmeta.file_type().is_file() {
         return Err(changed_after_scan(path));
     }
@@ -374,7 +381,10 @@ fn scan_file(
     let mut buf = vec![0u8; CHUNK_SIZE];
     let mut total_bytes: u64 = 0;
     loop {
-        let n = read_chunk(&mut file, &mut buf)?;
+        if stop.is_stopped() {
+            return Err(Error::Stopped);
+        }
+        let n = read_chunk(&mut file, &mut buf, stop)?;
         if n == 0 {
             break;
         }
@@ -384,6 +394,9 @@ fn scan_file(
         total_bytes = total_bytes
             .checked_add(n as u64)
             .ok_or(Error::Protocol("file too large"))?;
+    }
+    if stop.is_stopped() {
+        return Err(Error::Stopped);
     }
     if chunk_hashes.is_empty() {
         // Empty files are transmitted as one empty chunk (`chunk_count(0) == Some(1)`).
@@ -423,7 +436,11 @@ fn walk(
     prefix: &[String],
     out: &mut Vec<SourceEntry>,
     skipped: &mut usize,
+    stop: &Stop,
 ) -> Result<()> {
+    if stop.is_stopped() {
+        return Err(Error::Stopped);
+    }
     let meta = std::fs::symlink_metadata(path)?;
     let mut segs = prefix.to_vec();
     segs.push(utf8_name(path)?);
@@ -438,7 +455,7 @@ fn walk(
     }
     let ft = meta.file_type();
     if ft.is_file() {
-        let (size, hash, modified, scanned) = scan_file(path, &meta)?;
+        let (size, hash, modified, scanned) = scan_file(path, &meta, stop)?;
         out.push(SourceEntry {
             entry: Entry {
                 path: segs,
@@ -460,12 +477,16 @@ fn walk(
             },
             source: None,
         });
-        let mut children: Vec<PathBuf> = std::fs::read_dir(path)?
-            .map(|e| e.map(|e| e.path()))
-            .collect::<std::io::Result<_>>()?;
+        let mut children = Vec::new();
+        for entry in std::fs::read_dir(path)? {
+            if stop.is_stopped() {
+                return Err(Error::Stopped);
+            }
+            children.push(entry?.path());
+        }
         children.sort();
         for child in children {
-            walk(&child, &segs, out, skipped)?;
+            walk(&child, &segs, out, skipped, stop)?;
         }
     } else {
         // Symbolic links, sockets, devices: never sent, never followed.
@@ -477,9 +498,18 @@ fn walk(
 /// Scan and hash what will be sent. Symbolic links and special files are
 /// skipped; the count is returned so the person can be told.
 pub fn scan(paths: &[PathBuf]) -> Result<(Vec<SourceEntry>, usize)> {
+    scan_with(paths, &Stop::new())
+}
+
+/// Like [`scan`], checking `stop` between entries, directory listings, and file
+/// chunks so a cancelled send exits promptly with [`Error::Stopped`].
+pub fn scan_with(paths: &[PathBuf], stop: &Stop) -> Result<(Vec<SourceEntry>, usize)> {
     let mut out = Vec::new();
     let mut skipped = 0usize;
     for p in paths {
+        if stop.is_stopped() {
+            return Err(Error::Stopped);
+        }
         let meta = std::fs::symlink_metadata(p)?;
         if meta.file_type().is_symlink() {
             return Err(Error::InvalidOffer(format!(
@@ -487,7 +517,10 @@ pub fn scan(paths: &[PathBuf]) -> Result<(Vec<SourceEntry>, usize)> {
                 p.display()
             )));
         }
-        walk(p, &[], &mut out, &mut skipped)?;
+        walk(p, &[], &mut out, &mut skipped, stop)?;
+    }
+    if stop.is_stopped() {
+        return Err(Error::Stopped);
     }
     // Check our own manifest by the same rules the receiver will apply.
     check_entries(out.iter().map(|s| &s.entry))?;
@@ -3019,5 +3052,66 @@ mod tests {
             !dir.exists(),
             "created directory must be removed after partial file cleanup"
         );
+    }
+
+    #[test]
+    fn scan_with_returns_stopped_when_already_stopped() {
+        let dir = std::env::temp_dir().join(format!("td-scan-stop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("sample.bin");
+        std::fs::write(&file, b"hello totaldrop").unwrap();
+
+        let stop = Stop::new();
+        stop.stop();
+
+        let err = scan_with(std::slice::from_ref(&file), &stop).unwrap_err();
+        assert!(
+            matches!(err, Error::Stopped),
+            "expected Error::Stopped, got {err:?}"
+        );
+
+        let (entries, skipped) = scan_with(&[file], &Stop::new()).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(skipped, 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn read_chunk_stops_between_reads_when_stop_fires() {
+        struct StopAfterFirstRead {
+            reads: usize,
+            stop: Stop,
+        }
+        impl std::io::Read for StopAfterFirstRead {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                self.reads += 1;
+                if self.reads == 1 {
+                    let n = buf.len().min(16);
+                    if let Some(slot) = buf.get_mut(..n) {
+                        slot.fill(0xAB);
+                    }
+                    self.stop.stop();
+                    Ok(n)
+                } else {
+                    Err(std::io::Error::other(
+                        "read_chunk must not issue another read after Stop::stop()",
+                    ))
+                }
+            }
+        }
+
+        let stop = Stop::new();
+        let mut reader = StopAfterFirstRead {
+            reads: 0,
+            stop: stop.clone(),
+        };
+        let mut buf = vec![0u8; 64];
+        let err = read_chunk(&mut reader, &mut buf, &stop).unwrap_err();
+        assert!(
+            matches!(err, Error::Stopped),
+            "expected Error::Stopped, got {err:?}"
+        );
+        assert_eq!(reader.reads, 1);
     }
 }
