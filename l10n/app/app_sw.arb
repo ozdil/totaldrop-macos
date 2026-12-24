@@ -184,5 +184,11 @@
   "setupBackgroundAutostart": "Fungua Kuanza kiotomatiki",
   "setupBackgroundSkip": "Si sasa",
   "settingsBackground": "Uhamisho chinichini",
-  "settingsBackgroundOpen": "Mipangilio ya betri"
+  "settingsBackgroundOpen": "Mipangilio ya betri",
+  "quitTotalDrop": "Toka kwenye TotalDrop",
+  "chooseFolder": "Chagua folda",
+  "settingsRelayServer": "Seva ya kati",
+  "settingsStunServer": "Seva ya STUN",
+  "launchAtLogin": "Fungua unapoingia",
+  "launchAtLoginHint": "Weka TotalDrop tayari kwenye mwambaa wa menyu unapoingia."
 }

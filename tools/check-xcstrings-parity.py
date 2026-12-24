@@ -14,7 +14,7 @@ Self-contained in totaldrop-macos so GitHub Actions CI verifies:
        - Zero overlap between `cliYes` and `noWords`
        - Critical security strings gated to English until a locale is reviewed
   2. Exact byte-for-byte parity between `l10n/` and
-     `ui-swiftui-macos/Resources/Localizable.xcstrings` (all 176 keys x 35 locales).
+     `ui-swiftui-macos/Resources/Localizable.xcstrings` (all keys x 35 locales).
 """
 
 from __future__ import annotations

@@ -237,6 +237,8 @@ public final class MacAppModel {
     public private(set) var preferredLanguageOverride: String?
     public private(set) var settingsErrorField: String?
     public private(set) var settingsErrorMessage: String?
+    public private(set) var launchAtLoginStatus: MacLaunchAtLoginStatus
+    public private(set) var launchAtLoginErrorMessage: String?
 
     // 35-language localization bundle negotiated by Rust `totaldrop-l10n`.
     public private(set) var l10n: RustUIBundle
@@ -250,6 +252,7 @@ public final class MacAppModel {
     private let handoffStore: MacHandoffStore
     private let notificationService: MacNotificationService
     private let isAppForegroundProvider: @MainActor () -> Bool
+    private let launchAtLoginController: any MacLaunchAtLoginControlling
     private let systemPreferredLanguages: [String]
     private let numericLocale: String?
     private let stopNoticeGraceDuration: Duration
@@ -273,13 +276,16 @@ public final class MacAppModel {
         isAppForegroundProvider: (@MainActor () -> Bool)? = nil,
         preferredLanguages: [String] = Locale.preferredLanguages,
         numericLocale: String? = Locale.current.identifier,
-        stopNoticeGraceDuration: Duration = .seconds(2)
+        stopNoticeGraceDuration: Duration = .seconds(2),
+        launchAtLoginController: any MacLaunchAtLoginControlling = LiveMacLaunchAtLoginController()
     ) {
         self.bridge = bridge
         self.settingsStore = settingsStore
         self.handoffStore = handoffStore
         self.notificationService = notificationService ?? MacNotificationService(bridge: bridge)
         self.isAppForegroundProvider = isAppForegroundProvider ?? { NSApp?.isActive ?? false }
+        self.launchAtLoginController = launchAtLoginController
+        self.launchAtLoginStatus = launchAtLoginController.status()
         let baseLanguages = preferredLanguages.isEmpty ? ["en"] : preferredLanguages
         self.systemPreferredLanguages = baseLanguages
         self.numericLocale = numericLocale
@@ -312,6 +318,33 @@ public final class MacAppModel {
         self.supportedLocales = bridge.supportedLocales()
         self.versionInfo = bridge.versionInfo()
         self.isInitializing = false
+    }
+
+    /// Re-reads the current macOS Login Items status (for example when Settings opens
+    /// or the app regains focus after visiting System Settings).
+    public func refreshLaunchAtLoginStatus() {
+        let updated = launchAtLoginController.status()
+        if updated != launchAtLoginStatus {
+            launchAtLoginStatus = updated
+            launchAtLoginErrorMessage = nil
+        }
+    }
+
+    /// Registers or unregisters TotalDrop as a macOS login item via `SMAppService.mainApp`.
+    /// Resyncs `launchAtLoginStatus` from the controller on both success and failure so the
+    /// UI toggle always reflects the real system state.
+    @discardableResult
+    public func setLaunchAtLogin(_ enabled: Bool) -> Bool {
+        do {
+            try launchAtLoginController.setEnabled(enabled)
+            launchAtLoginErrorMessage = nil
+            launchAtLoginStatus = launchAtLoginController.status()
+            return true
+        } catch {
+            launchAtLoginStatus = launchAtLoginController.status()
+            launchAtLoginErrorMessage = t("errorOther", fallback: "Something went wrong.")
+            return false
+        }
     }
 
     /// Active language preference chain passed into Rust `totaldrop-l10n`.
@@ -1291,6 +1324,9 @@ public final class MacAppModel {
         layoutDirection = bundle.isRtl ? .rightToLeft : .leftToRight
         refreshSelectionSummary()
         refreshSendTextCheck()
+        if launchAtLoginErrorMessage != nil {
+            launchAtLoginErrorMessage = t("errorOther", fallback: "Something went wrong.")
+        }
     }
 
     private func refreshSelectionSummary() {
@@ -1543,7 +1579,7 @@ struct MacMenuBarContent: View {
             Text(model.t("settings", fallback: "Settings"))
         }
         Divider()
-        Button("Quit TotalDrop") {
+        Button(model.t("quitTotalDrop", fallback: "Quit TotalDrop")) {
             appDelegate.attachWithoutIngest(model: model)
             NSApplication.shared.terminate(nil)
         }
@@ -1607,30 +1643,65 @@ struct MacSettingsView: View {
                         Button {
                             model.chooseDestinationFolderWithPanel()
                         } label: {
-                            Label(model.t("openFolder", fallback: "Open folder"), systemImage: "folder")
+                            Label(model.t("chooseFolder", fallback: "Choose folder"), systemImage: "folder")
                         }
                         Button(model.t("settingsServerReset", fallback: "Use the default")) {
                             model.resetDestinationToDefault()
                         }
                     }
                 }
+
+                Toggle(
+                    model.t("launchAtLogin", fallback: "Launch at login"),
+                    isOn: Binding(
+                        get: { model.launchAtLoginStatus.isRegistered },
+                        set: { newValue in
+                            _ = model.setLaunchAtLogin(newValue)
+                        }
+                    )
+                )
+                .disabled(model.launchAtLoginStatus == .notFound)
+                Text(
+                    model.t(
+                        "launchAtLoginHint",
+                        fallback: "Keep TotalDrop ready in the menu bar when you sign in."
+                    )
+                )
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                if let loginErr = model.launchAtLoginErrorMessage {
+                    Label(loginErr, systemImage: "exclamationmark.triangle.fill")
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
 
             Section(model.t("settingsServer", fallback: "Rendezvous server")) {
                 TextField(
                     model.t("settingsServer", fallback: "Rendezvous server"),
-                    text: $rendezvousDraft
+                    text: $rendezvousDraft,
+                    prompt: Text(MacSettingsSnapshot.defaultRendezvousServer)
                 )
                 .autocorrectionDisabled(true)
                 .environment(\.layoutDirection, .leftToRight)
 
-                TextField("wss://relay.totaldrop.app/v0/relay", text: $relayDraft)
-                    .autocorrectionDisabled(true)
-                    .environment(\.layoutDirection, .leftToRight)
+                TextField(
+                    model.t("settingsRelayServer", fallback: "Relay server"),
+                    text: $relayDraft,
+                    prompt: Text(MacSettingsSnapshot.defaultRelayServer)
+                )
+                .autocorrectionDisabled(true)
+                .environment(\.layoutDirection, .leftToRight)
 
-                TextField("stun.cloudflare.com:3478", text: $stunDraft)
-                    .autocorrectionDisabled(true)
-                    .environment(\.layoutDirection, .leftToRight)
+                TextField(
+                    model.t("settingsStunServer", fallback: "STUN server"),
+                    text: $stunDraft,
+                    prompt: Text(MacSettingsSnapshot.defaultStunServer)
+                )
+                .autocorrectionDisabled(true)
+                .environment(\.layoutDirection, .leftToRight)
 
                 Text(
                     model.t(
@@ -1736,6 +1807,10 @@ struct MacSettingsView: View {
         .frame(minWidth: 520, idealWidth: 560, minHeight: 520)
         .onAppear {
             syncDraftsFromModel()
+            model.refreshLaunchAtLoginStatus()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            model.refreshLaunchAtLoginStatus()
         }
         .alert(
             model.t("privacyModeConfirmTitle", fallback: "Turn on privacy mode?"),

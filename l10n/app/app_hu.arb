@@ -184,5 +184,11 @@
   "setupBackgroundAutostart": "Automatikus indítás megnyitása",
   "setupBackgroundSkip": "Most nem",
   "settingsBackground": "Átvitel a háttérben",
-  "settingsBackgroundOpen": "Akkumulátorbeállítások"
+  "settingsBackgroundOpen": "Akkumulátorbeállítások",
+  "quitTotalDrop": "Kilépés a TotalDropból",
+  "chooseFolder": "Mappa kiválasztása",
+  "settingsRelayServer": "Továbbító szerver",
+  "settingsStunServer": "STUN szerver",
+  "launchAtLogin": "Indítás bejelentkezéskor",
+  "launchAtLoginHint": "A TotalDrop készenlétben tartása a menüsorban bejelentkezéskor."
 }

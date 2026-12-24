@@ -184,5 +184,11 @@
   "setupBackgroundAutostart": "Avaa Automaattinen käynnistys",
   "setupBackgroundSkip": "Ei nyt",
   "settingsBackground": "Siirrot taustalla",
-  "settingsBackgroundOpen": "Akkuasetukset"
+  "settingsBackgroundOpen": "Akkuasetukset",
+  "quitTotalDrop": "Lopeta TotalDrop",
+  "chooseFolder": "Valitse kansio",
+  "settingsRelayServer": "Välityspalvelin",
+  "settingsStunServer": "STUN-palvelin",
+  "launchAtLogin": "Käynnistä kirjautuessa",
+  "launchAtLoginHint": "Pidä TotalDrop valmiina valikkopalkissa kirjautuessasi sisään."
 }

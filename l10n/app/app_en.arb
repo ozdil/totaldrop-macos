@@ -275,5 +275,17 @@
   "settingsBackground": "Background transfers",
   "@settingsBackground": {"description": "Settings: heading of the section about background transfers"},
   "settingsBackgroundOpen": "Battery settings",
-  "@settingsBackgroundOpen": {"description": "Settings: button that opens the background transfers page"}
+  "@settingsBackgroundOpen": {"description": "Settings: button that opens the background transfers page"},
+  "quitTotalDrop": "Quit TotalDrop",
+  "@quitTotalDrop": {"description": "macOS menu bar item that quits the app"},
+  "chooseFolder": "Choose folder",
+  "@chooseFolder": {"description": "Button that opens a folder picker to choose where received files are saved"},
+  "settingsRelayServer": "Relay server",
+  "@settingsRelayServer": {"description": "Settings: label for the relay server address field"},
+  "settingsStunServer": "STUN server",
+  "@settingsStunServer": {"description": "Settings: label for the STUN server address field"},
+  "launchAtLogin": "Launch at login",
+  "@launchAtLogin": {"description": "Settings toggle: start TotalDrop when signing in to macOS"},
+  "launchAtLoginHint": "Keep TotalDrop ready in the menu bar when you sign in.",
+  "@launchAtLoginHint": {"description": "Settings hint under the Launch at login toggle on macOS"}
 }

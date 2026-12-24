@@ -184,5 +184,11 @@
   "setupBackgroundAutostart": "Apri Avvio automatico",
   "setupBackgroundSkip": "Non ora",
   "settingsBackground": "Trasferimenti in background",
-  "settingsBackgroundOpen": "Impostazioni batteria"
+  "settingsBackgroundOpen": "Impostazioni batteria",
+  "quitTotalDrop": "Esci da TotalDrop",
+  "chooseFolder": "Scegli cartella",
+  "settingsRelayServer": "Server di inoltro",
+  "settingsStunServer": "Server STUN",
+  "launchAtLogin": "Avvia al login",
+  "launchAtLoginHint": "Tieni TotalDrop pronto nella barra dei menu all'accesso."
 }

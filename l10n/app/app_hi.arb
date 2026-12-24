@@ -184,5 +184,11 @@
   "setupBackgroundAutostart": "ऑटोस्टार्ट खोलें",
   "setupBackgroundSkip": "अभी नहीं",
   "settingsBackground": "बैकग्राउंड में ट्रांसफ़र",
-  "settingsBackgroundOpen": "बैटरी सेटिंग"
+  "settingsBackgroundOpen": "बैटरी सेटिंग",
+  "quitTotalDrop": "TotalDrop बंद करें",
+  "chooseFolder": "फ़ोल्डर चुनें",
+  "settingsRelayServer": "रिले सर्वर",
+  "settingsStunServer": "STUN सर्वर",
+  "launchAtLogin": "लॉग इन पर चलाएँ",
+  "launchAtLoginHint": "साइन इन करने पर TotalDrop को मेनू बार में तैयार रखें।"
 }

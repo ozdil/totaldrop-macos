@@ -58,6 +58,7 @@ let package = Package(
                 .linkedFramework("SwiftUI"),
                 .linkedFramework("UserNotifications"),
                 .linkedFramework("IOKit"),
+                .linkedFramework("ServiceManagement"),
                 .linkedFramework("Vision"),
                 .linkedFramework("CoreImage"),
                 .linkedFramework("UniformTypeIdentifiers"),

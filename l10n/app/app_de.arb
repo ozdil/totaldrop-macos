@@ -184,5 +184,11 @@
   "setupBackgroundAutostart": "Autostart öffnen",
   "setupBackgroundSkip": "Nicht jetzt",
   "settingsBackground": "Übertragungen im Hintergrund",
-  "settingsBackgroundOpen": "Akkueinstellungen"
+  "settingsBackgroundOpen": "Akkueinstellungen",
+  "quitTotalDrop": "TotalDrop beenden",
+  "chooseFolder": "Ordner auswählen",
+  "settingsRelayServer": "Relay-Server",
+  "settingsStunServer": "STUN-Server",
+  "launchAtLogin": "Bei der Anmeldung öffnen",
+  "launchAtLoginHint": "TotalDrop nach der Anmeldung in der Menüleiste bereithalten."
 }

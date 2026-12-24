@@ -184,5 +184,11 @@
   "setupBackgroundAutostart": "פתיחת ההפעלה האוטומטית",
   "setupBackgroundSkip": "לא עכשיו",
   "settingsBackground": "העברות ברקע",
-  "settingsBackgroundOpen": "הגדרות סוללה"
+  "settingsBackgroundOpen": "הגדרות סוללה",
+  "quitTotalDrop": "יציאה מ־TotalDrop",
+  "chooseFolder": "בחירת תיקייה",
+  "settingsRelayServer": "שרת ממסר",
+  "settingsStunServer": "שרת STUN",
+  "launchAtLogin": "הפעלה בהתחברות",
+  "launchAtLoginHint": "TotalDrop יישאר זמין בשורת התפריטים בעת ההתחברות."
 }

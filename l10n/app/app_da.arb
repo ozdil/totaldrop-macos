@@ -184,5 +184,11 @@
   "setupBackgroundAutostart": "Åbn Autostart",
   "setupBackgroundSkip": "Ikke nu",
   "settingsBackground": "Overførsler i baggrunden",
-  "settingsBackgroundOpen": "Batteriindstillinger"
+  "settingsBackgroundOpen": "Batteriindstillinger",
+  "quitTotalDrop": "Afslut TotalDrop",
+  "chooseFolder": "Vælg mappe",
+  "settingsRelayServer": "Relæserver",
+  "settingsStunServer": "STUN-server",
+  "launchAtLogin": "Start ved login",
+  "launchAtLoginHint": "Hold TotalDrop klar i menulinjen, når du logger ind."
 }

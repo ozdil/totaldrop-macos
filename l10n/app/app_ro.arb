@@ -184,5 +184,11 @@
   "setupBackgroundAutostart": "Deschideți Pornire automată",
   "setupBackgroundSkip": "Nu acum",
   "settingsBackground": "Transferuri în fundal",
-  "settingsBackgroundOpen": "Setările bateriei"
+  "settingsBackgroundOpen": "Setările bateriei",
+  "quitTotalDrop": "Ieși din TotalDrop",
+  "chooseFolder": "Alege dosarul",
+  "settingsRelayServer": "Server releu",
+  "settingsStunServer": "Server STUN",
+  "launchAtLogin": "Pornește la autentificare",
+  "launchAtLoginHint": "Păstrează TotalDrop pregătit în bara de meniuri la conectare."
 }
