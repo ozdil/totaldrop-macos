@@ -796,11 +796,13 @@ public final class MacAppModel {
         return res.displayCode
     }
 
-    /// Advances the QR import generation, cancels any previous decode task, and returns a single-use token.
+    /// Advances the QR import generation, cancels any previous decode task, clears any prior
+    /// banner so repeated failures re-announce in VoiceOver, and returns a single-use token.
     func beginQRImport() -> UInt64 {
         activeQRImportTask?.cancel()
         activeQRImportTask = nil
         qrImportGeneration &+= 1
+        transientBanner = nil
         return qrImportGeneration
     }
 

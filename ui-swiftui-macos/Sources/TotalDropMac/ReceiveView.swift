@@ -521,8 +521,8 @@ public struct ReceiveView: View {
     /// Upper bound on decoded QR image width or height in pixels (`8192 px`).
     nonisolated static let maxQRImageDimension: Int = 8_192
 
-    /// Upper bound on total decoded QR image pixels (`width * height <= 16 MP`).
-    nonisolated static let maxQRImagePixels: Int = 16 * 1024 * 1024
+    /// Upper bound on total decoded QR image pixels (`width * height <= 50 MP`).
+    nonisolated static let maxQRImagePixels: Int = 50 * 1_000_000
 
     /// Returns the first local regular image `file://` URL from a dropped or pasted URL list.
     /// Remote URLs, directories (including without a trailing slash), symlinks, and non-image

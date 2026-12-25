@@ -181,12 +181,18 @@ struct ReceiveQRDropTests {
         #expect(model.receiveInputCode == "7-harbor-rocket")
         #expect(model.transientBanner == "empty")
 
+        // Starting a new QR import clears any prior banner so repeated failures re-announce in VoiceOver.
+        let genF = model.beginQRImport()
+        #expect(model.transientBanner == nil)
+        model.invalidateQRImports()
+        #expect(!model.completeQRImport(generation: genF, payloads: ["9-harbor-rocket"]))
+
         taskA.cancel()
         staleTask.cancel()
         taskC.cancel()
     }
 
-    @Test("ReceiveView rejects small PNG declaring oversized pixel dimensions before Vision")
+    @Test("ReceiveView validates QR pixel bounds before Vision (accepts 24 MP / 6K, rejects bombs)")
     func receiveViewRejectsHugePixelDimensionsBeforeVision() {
         let bombPNG = Self.makeSyntheticPNGHeader(width: 20_000, height: 20_000)
         #expect(bombPNG.count < 128)
@@ -196,7 +202,11 @@ struct ReceiveQRDropTests {
         // Exact boundary and overflow guard.
         let tallInvalid = Self.makeSyntheticPNGHeader(width: 1, height: 9_000)
         #expect(!ReceiveView.validateQRImageDimensions(data: tallInvalid))
-        let overPixels = Self.makeSyntheticPNGHeader(width: 5_000, height: 5_000)
+        let iphone24MP = Self.makeSyntheticPNGHeader(width: 5_712, height: 4_284)
+        #expect(ReceiveView.validateQRImageDimensions(data: iphone24MP))
+        let screenshot6K = Self.makeSyntheticPNGHeader(width: 6_016, height: 3_384)
+        #expect(ReceiveView.validateQRImageDimensions(data: screenshot6K))
+        let overPixels = Self.makeSyntheticPNGHeader(width: 8_000, height: 8_000)
         #expect(!ReceiveView.validateQRImageDimensions(data: overPixels))
         let emptyData = Data()
         #expect(!ReceiveView.validateQRImageDimensions(data: emptyData))
