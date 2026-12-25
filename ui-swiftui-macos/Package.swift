@@ -60,6 +60,7 @@ let package = Package(
                 .linkedFramework("IOKit"),
                 .linkedFramework("ServiceManagement"),
                 .linkedFramework("Vision"),
+                .linkedFramework("ImageIO"),
                 .linkedFramework("CoreImage"),
                 .linkedFramework("UniformTypeIdentifiers"),
                 .linkedFramework("Security"),

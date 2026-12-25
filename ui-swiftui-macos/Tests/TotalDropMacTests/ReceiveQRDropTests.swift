@@ -1,9 +1,13 @@
 // SPDX-FileCopyrightText: 2026 The TotalDrop Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import CoreGraphics
+import CoreImage
 import Darwin
 import Foundation
+import ImageIO
 import Testing
+import UniformTypeIdentifiers
 @testable import TotalDropMac
 
 struct ReceiveQRDropTests {
@@ -108,7 +112,7 @@ struct ReceiveQRDropTests {
         #expect(ReceiveView.readAllBytesBounded(fd: okFds[0], maxBytes: 16) == valid)
     }
 
-    @Test("MacAppModel rejects superseded QR imports, draft edits, phase bounces, and duplicate completions")
+    @Test("MacAppModel rejects superseded QR imports, cancels tasks, skips non-TotalDrop payloads, and handles phase bounces")
     @MainActor
     func qrImportRejectsSupersededDraftEditAndPhaseBounce() {
         let suite = "app.totaldrop.mac.tests.\(UUID().uuidString)"
@@ -123,41 +127,252 @@ struct ReceiveQRDropTests {
             numericLocale: "en_US"
         )
 
-        // Overlapping imports: B wins, stale A (success or failure) is ignored.
+        // Overlapping imports: B wins, A's task is cancelled, stale A (success or failure) is ignored.
         let genA = model.beginQRImport()
+        let taskA = Task<Void, Never> {
+            try? await Task.sleep(for: .seconds(10))
+        }
+        model.registerQRImportTask(taskA, generation: genA)
         let genB = model.beginQRImport()
-        #expect(model.completeQRImport(generation: genB, payload: "9-harbor-rocket"))
+        #expect(taskA.isCancelled)
+        #expect(model.completeQRImport(generation: genB, payloads: ["https://example.com", "totaldrop://r/9-harbor-rocket"]))
         #expect(model.receiveInputCode == "9-harbor-rocket")
         #expect(model.transientBanner == nil)
 
-        #expect(!model.completeQRImport(generation: genA, payload: "7-harbor-rocket"))
+        #expect(!model.completeQRImport(generation: genA, payloads: ["7-harbor-rocket"]))
         #expect(model.receiveInputCode == "9-harbor-rocket")
-        #expect(!model.completeQRImport(generation: genA, payload: nil))
+        #expect(!model.completeQRImport(generation: genA, payloads: []))
         #expect(model.transientBanner == nil)
+
+        // Registering a task for an already-stale generation cancels it immediately.
+        let staleTask = Task<Void, Never> {
+            try? await Task.sleep(for: .seconds(10))
+        }
+        model.registerQRImportTask(staleTask, generation: genA)
+        #expect(staleTask.isCancelled)
 
         // Each token is single-use.
-        #expect(!model.completeQRImport(generation: genB, payload: "7-harbor-rocket"))
+        #expect(!model.completeQRImport(generation: genB, payloads: ["7-harbor-rocket"]))
         #expect(model.receiveInputCode == "9-harbor-rocket")
 
-        // Editing the draft invalidates an in-flight QR decode.
+        // Editing the draft invalidates and cancels an in-flight QR decode.
         let genC = model.beginQRImport()
+        let taskC = Task<Void, Never> {
+            try? await Task.sleep(for: .seconds(10))
+        }
+        model.registerQRImportTask(taskC, generation: genC)
         model.receiveInputCode = "7-harbor-rocket"
-        #expect(!model.completeQRImport(generation: genC, payload: "9-harbor-rocket"))
+        #expect(taskC.isCancelled)
+        #expect(!model.completeQRImport(generation: genC, payloads: ["9-harbor-rocket"]))
         #expect(model.receiveInputCode == "7-harbor-rocket")
 
         // Leaving and returning to idle invalidates an in-flight QR decode.
         let genD = model.beginQRImport()
         model.phase = .connecting(code: "7-harbor-rocket")
         model.phase = .idle
-        #expect(!model.completeQRImport(generation: genD, payload: "9-harbor-rocket"))
+        #expect(!model.completeQRImport(generation: genD, payloads: ["9-harbor-rocket"]))
         #expect(model.receiveInputCode == "7-harbor-rocket")
 
         // Explicit invalidation (e.g., empty Paste or unsupported drop) preserves the banner.
         let genE = model.beginQRImport()
         model.invalidateQRImports()
         model.transientBanner = "empty"
-        #expect(!model.completeQRImport(generation: genE, payload: "9-harbor-rocket"))
+        #expect(!model.completeQRImport(generation: genE, payloads: ["9-harbor-rocket"]))
         #expect(model.receiveInputCode == "7-harbor-rocket")
         #expect(model.transientBanner == "empty")
+
+        taskA.cancel()
+        staleTask.cancel()
+        taskC.cancel()
+    }
+
+    @Test("ReceiveView rejects small PNG declaring oversized pixel dimensions before Vision")
+    func receiveViewRejectsHugePixelDimensionsBeforeVision() {
+        let bombPNG = Self.makeSyntheticPNGHeader(width: 20_000, height: 20_000)
+        #expect(bombPNG.count < 128)
+        #expect(!ReceiveView.validateQRImageDimensions(data: bombPNG))
+        #expect(ReceiveView.decodeQRPayloads(from: bombPNG).isEmpty)
+
+        // Exact boundary and overflow guard.
+        let tallInvalid = Self.makeSyntheticPNGHeader(width: 1, height: 9_000)
+        #expect(!ReceiveView.validateQRImageDimensions(data: tallInvalid))
+        let overPixels = Self.makeSyntheticPNGHeader(width: 5_000, height: 5_000)
+        #expect(!ReceiveView.validateQRImageDimensions(data: overPixels))
+        let emptyData = Data()
+        #expect(!ReceiveView.validateQRImageDimensions(data: emptyData))
+    }
+
+    @Test("ReceiveView decodes single QR, selects TotalDrop QR among multiple codes, and handles blank images")
+    @MainActor
+    func receiveViewDecodesRealCoreImageQRCodes() throws {
+        let singleQR = try #require(Self.makeQRPNG(payload: "totaldrop://r/7-harbor-rocket"))
+        #expect(ReceiveView.validateQRImageDimensions(data: singleQR))
+        let singlePayloads = ReceiveView.decodeQRPayloads(from: singleQR)
+        #expect(singlePayloads.contains("totaldrop://r/7-harbor-rocket"))
+
+        let dualQR = try #require(
+            Self.makeDualQRPNG(leftPayload: "https://example.com/not-totaldrop", rightPayload: "totaldrop://r/9-harbor-rocket")
+        )
+        let dualPayloads = ReceiveView.decodeQRPayloads(from: dualQR)
+        #expect(dualPayloads.count >= 2)
+        #expect(dualPayloads.contains("totaldrop://r/9-harbor-rocket"))
+
+        let blankPNG = try #require(Self.makeBlankWhitePNG(width: 256, height: 256))
+        #expect(ReceiveView.decodeQRPayloads(from: blankPNG).isEmpty)
+
+        let suite = "app.totaldrop.mac.tests.\(UUID().uuidString)"
+        let store = MacSettingsStore(suiteName: suite)
+        store.resetAll()
+        defer { store.resetAll() }
+        let model = MacAppModel(
+            bridge: MockSessionBridge(),
+            settingsStore: store,
+            preferredLanguages: ["en-US"],
+            numericLocale: "en_US"
+        )
+        let genDual = model.beginQRImport()
+        #expect(model.completeQRImport(generation: genDual, payloads: dualPayloads))
+        #expect(model.receiveInputCode == "9-harbor-rocket")
+        #expect(model.transientBanner == nil)
+
+        let genBlank = model.beginQRImport()
+        #expect(!model.completeQRImport(generation: genBlank, payloads: []))
+        #expect(model.transientBanner == model.t("receiveQrNotFound", fallback: "There is no TotalDrop code in that image."))
+    }
+
+    private static func crc32(_ bytes: [UInt8]) -> UInt32 {
+        var crc: UInt32 = 0xFFFF_FFFF
+        for byte in bytes {
+            crc ^= UInt32(byte)
+            for _ in 0..<8 {
+                if (crc & 1) != 0 {
+                    crc = (crc >> 1) ^ 0xEDB8_8320
+                } else {
+                    crc >>= 1
+                }
+            }
+        }
+        return ~crc
+    }
+
+    private static func appendPNGChunk(type: String, data: [UInt8], to out: inout Data) {
+        var lengthBE = UInt32(data.count).bigEndian
+        withUnsafeBytes(of: &lengthBE) { out.append(contentsOf: $0) }
+        var body = Array(type.utf8)
+        body.append(contentsOf: data)
+        out.append(contentsOf: body)
+        var crcBE = crc32(body).bigEndian
+        withUnsafeBytes(of: &crcBE) { out.append(contentsOf: $0) }
+    }
+
+    private static func makeSyntheticPNGHeader(width: UInt32, height: UInt32) -> Data {
+        var out = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+        var ihdr: [UInt8] = []
+        withUnsafeBytes(of: width.bigEndian) { ihdr.append(contentsOf: $0) }
+        withUnsafeBytes(of: height.bigEndian) { ihdr.append(contentsOf: $0) }
+        ihdr.append(contentsOf: [8, 2, 0, 0, 0]) // 8-bit RGB, no interlace
+        appendPNGChunk(type: "IHDR", data: ihdr, to: &out)
+        appendPNGChunk(type: "IEND", data: [], to: &out)
+        return out
+    }
+
+    private static func encodeCGImageAsPNG(_ image: CGImage) -> Data? {
+        let data = NSMutableData()
+        guard let dest = CGImageDestinationCreateWithData(
+            data,
+            UTType.png.identifier as CFString,
+            1,
+            nil
+        ) else {
+            return nil
+        }
+        CGImageDestinationAddImage(dest, image, nil)
+        guard CGImageDestinationFinalize(dest) else { return nil }
+        return data as Data
+    }
+
+    private static func makeQRImage(payload: String) -> CGImage? {
+        guard let filter = CIFilter(name: "CIQRCodeGenerator") else { return nil }
+        filter.setValue(Data(payload.utf8), forKey: "inputMessage")
+        filter.setValue("M", forKey: "inputCorrectionLevel")
+        guard let raw = filter.outputImage else { return nil }
+        return CIContext().createCGImage(raw, from: raw.extent)
+    }
+
+    private static func makeQRPNG(payload: String) -> Data? {
+        guard let qr = makeQRImage(payload: payload) else { return nil }
+        let scale = 8
+        let margin = 32
+        let qrWidth = qr.width * scale
+        let qrHeight = qr.height * scale
+        let width = qrWidth + margin * 2
+        let height = qrHeight + margin * 2
+        guard let ctx = CGContext(
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            return nil
+        }
+        ctx.setFillColor(red: 1, green: 1, blue: 1, alpha: 1)
+        ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        ctx.interpolationQuality = .none
+        ctx.draw(qr, in: CGRect(x: margin, y: margin, width: qrWidth, height: qrHeight))
+        return ctx.makeImage().flatMap(encodeCGImageAsPNG)
+    }
+
+    private static func makeDualQRPNG(leftPayload: String, rightPayload: String) -> Data? {
+        guard let left = makeQRImage(payload: leftPayload),
+              let right = makeQRImage(payload: rightPayload)
+        else {
+            return nil
+        }
+        let scale = 8
+        let margin = 36
+        let gap = 72
+        let leftWidth = left.width * scale
+        let leftHeight = left.height * scale
+        let rightWidth = right.width * scale
+        let rightHeight = right.height * scale
+        let width = margin + leftWidth + gap + rightWidth + margin
+        let height = max(leftHeight, rightHeight) + margin * 2
+        guard let ctx = CGContext(
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            return nil
+        }
+        ctx.setFillColor(red: 1, green: 1, blue: 1, alpha: 1)
+        ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        ctx.interpolationQuality = .none
+        ctx.draw(left, in: CGRect(x: margin, y: margin, width: leftWidth, height: leftHeight))
+        ctx.draw(right, in: CGRect(x: margin + leftWidth + gap, y: margin, width: rightWidth, height: rightHeight))
+        return ctx.makeImage().flatMap(encodeCGImageAsPNG)
+    }
+
+    private static func makeBlankWhitePNG(width: Int, height: Int) -> Data? {
+        guard let ctx = CGContext(
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            return nil
+        }
+        ctx.setFillColor(red: 1, green: 1, blue: 1, alpha: 1)
+        ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        return ctx.makeImage().flatMap(encodeCGImageAsPNG)
     }
 }

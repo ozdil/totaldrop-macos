@@ -3,6 +3,7 @@
 
 import AppKit
 import Darwin
+import ImageIO
 import SwiftUI
 import UniformTypeIdentifiers
 import Vision
@@ -99,17 +100,7 @@ public struct ReceiveView: View {
             .padding(24)
         }
         .dropDestination(for: URL.self) { items, _ in
-            guard model.phase == .idle else { return false }
-            guard let imageURL = Self.firstSupportedQRImageURL(from: items) else {
-                model.invalidateQRImports()
-                model.transientBanner = model.t(
-                    "receiveQrNotFound",
-                    fallback: "There is no TotalDrop code in that image."
-                )
-                return false
-            }
-            readQRCode(from: imageURL)
-            return true
+            handleDroppedURLs(items)
         } isTargeted: { targeted in
             isQRDropTargeted = targeted && model.phase == .idle
         }
@@ -135,6 +126,20 @@ public struct ReceiveView: View {
         }
     }
 
+    private func handleDroppedURLs(_ items: [URL]) -> Bool {
+        guard model.phase == .idle else { return false }
+        guard let imageURL = Self.firstSupportedQRImageURL(from: items) else {
+            model.invalidateQRImports()
+            model.transientBanner = model.t(
+                "receiveQrNotFound",
+                fallback: "There is no TotalDrop code in that image."
+            )
+            return false
+        }
+        readQRCode(from: imageURL)
+        return true
+    }
+
     private var codeEntryCard: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text(model.t("receiveCodeLabel", fallback: "Code"))
@@ -142,19 +147,23 @@ public struct ReceiveView: View {
                 .accessibilityAddTraits(.isHeader)
 
             HStack(spacing: 10) {
-                TextField(
-                    model.t("receiveCodeHint", fallback: "7-harbor-rocket"),
-                    text: $model.receiveInputCode
+                QRDropAwareCodeField(
+                    text: $model.receiveInputCode,
+                    placeholder: model.t("receiveCodeHint", fallback: "7-harbor-rocket"),
+                    accessibilityLabel: model.t("receiveCodeLabel", fallback: "Code"),
+                    accessibilityHint: model.t("receiveCodeHelp", fallback: "Ask the sender for their code."),
+                    onSubmit: {
+                        model.startReceiveConnection()
+                    },
+                    onFileURLsDropped: { urls in
+                        handleDroppedURLs(urls)
+                    },
+                    onDragTargetingChanged: { targeted in
+                        isQRDropTargeted = targeted && model.phase == .idle
+                    }
                 )
-                .textFieldStyle(.roundedBorder)
-                .font(.system(.body, design: .monospaced))
-                .autocorrectionDisabled(true)
-                .environment(\.layoutDirection, .leftToRight)
-                .accessibilityLabel(model.t("receiveCodeLabel", fallback: "Code"))
-                .accessibilityHint(model.t("receiveCodeHelp", fallback: "Ask the sender for their code."))
-                .onSubmit {
-                    model.startReceiveConnection()
-                }
+                .frame(maxWidth: .infinity)
+                .fixedSize(horizontal: false, vertical: true)
 
                 Button {
                     model.invalidateQRImports()
@@ -509,6 +518,12 @@ public struct ReceiveView: View {
     /// Upper bound on QR image bytes read into memory before Vision decoding (`20 MiB`).
     nonisolated static let maxQRImageBytes: Int = 20 * 1024 * 1024
 
+    /// Upper bound on decoded QR image width or height in pixels (`8192 px`).
+    nonisolated static let maxQRImageDimension: Int = 8_192
+
+    /// Upper bound on total decoded QR image pixels (`width * height <= 16 MP`).
+    nonisolated static let maxQRImagePixels: Int = 16 * 1024 * 1024
+
     /// Returns the first local regular image `file://` URL from a dropped or pasted URL list.
     /// Remote URLs, directories (including without a trailing slash), symlinks, and non-image
     /// extensions are rejected. Descriptor-based validation remains enforced in `readBoundedQRImageData`.
@@ -592,11 +607,78 @@ public struct ReceiveView: View {
         return readAllBytesBounded(fd: fd, maxBytes: maxBytes, reserveHint: Int(st.st_size))
     }
 
+    /// Validates image dimensions via ImageIO metadata only (no pixel decoding)
+    /// to reject decompression bombs before invoking Vision.
+    nonisolated static func validateQRImageDimensions(
+        data: Data,
+        maxDimension: Int = maxQRImageDimension,
+        maxPixels: Int = maxQRImagePixels
+    ) -> Bool {
+        guard !data.isEmpty, maxDimension > 0, maxPixels > 0 else { return false }
+        let sourceOptions: [CFString: Any] = [
+            kCGImageSourceShouldCache: false,
+            kCGImageSourceShouldCacheImmediately: false,
+        ]
+        guard let source = CGImageSourceCreateWithData(data as CFData, sourceOptions as CFDictionary),
+              CGImageSourceGetCount(source) > 0,
+              let properties = CGImageSourceCopyPropertiesAtIndex(
+                  source,
+                  0,
+                  sourceOptions as CFDictionary
+              ) as? [CFString: Any],
+              let rawWidth = properties[kCGImagePropertyPixelWidth] as? NSNumber,
+              let rawHeight = properties[kCGImagePropertyPixelHeight] as? NSNumber
+        else {
+            return false
+        }
+        let widthDouble = rawWidth.doubleValue
+        let heightDouble = rawHeight.doubleValue
+        guard widthDouble.isFinite,
+              heightDouble.isFinite,
+              widthDouble > 0,
+              heightDouble > 0,
+              widthDouble == widthDouble.rounded(.towardZero),
+              heightDouble == heightDouble.rounded(.towardZero),
+              widthDouble <= Double(maxDimension),
+              heightDouble <= Double(maxDimension)
+        else {
+            return false
+        }
+        let width = Int(widthDouble)
+        let height = Int(heightDouble)
+        let (pixelCount, overflow) = width.multipliedReportingOverflow(by: height)
+        return !overflow && pixelCount > 0 && pixelCount <= maxPixels
+    }
+
+    /// Decodes all QR payloads from `imageData` after validating header dimensions.
+    nonisolated static func decodeQRPayloads(
+        from imageData: Data,
+        maxDimension: Int = maxQRImageDimension,
+        maxPixels: Int = maxQRImagePixels
+    ) -> [String] {
+        guard !Task.isCancelled,
+              validateQRImageDimensions(data: imageData, maxDimension: maxDimension, maxPixels: maxPixels),
+              !Task.isCancelled
+        else {
+            return []
+        }
+        let request = VNDetectBarcodesRequest()
+        request.symbologies = [.qr]
+        let handler = VNImageRequestHandler(data: imageData, options: [:])
+        do {
+            try handler.perform([request])
+            return request.results?.compactMap(\.payloadStringValue) ?? []
+        } catch {
+            return []
+        }
+    }
+
     private func readQRCode(from imageURL: URL) {
         guard model.phase == .idle else { return }
         let generation = model.beginQRImport()
         let capturedModel = model
-        let decodeTask = Task.detached(priority: .userInitiated) { () -> String? in
+        let decodeTask = Task.detached(priority: .userInitiated) { () -> Void in
+            guard !Task.isCancelled else { return }
             let accessed = imageURL.startAccessingSecurityScopedResource()
             let imageData: Data?
             do {
@@ -607,20 +689,225 @@ public struct ReceiveView: View {
                 }
                 imageData = Self.readBoundedQRImageData(from: imageURL)
             }
-            guard let imageData else { return nil }
-            let request = VNDetectBarcodesRequest()
-            request.symbologies = [.qr]
-            let handler = VNImageRequestHandler(data: imageData, options: [:])
-            do {
-                try handler.perform([request])
-                return request.results?.compactMap(\.payloadStringValue).first
-            } catch {
-                return nil
+            guard !Task.isCancelled else { return }
+            guard let imageData else {
+                await capturedModel.completeQRImport(generation: generation, payloads: [])
+                return
+            }
+            let payloads = Self.decodeQRPayloads(from: imageData)
+            guard !Task.isCancelled else { return }
+            await capturedModel.completeQRImport(generation: generation, payloads: payloads)
+        }
+        capturedModel.registerQRImportTask(decodeTask, generation: generation)
+    }
+}
+
+/// AppKit-backed single-line code input whose custom field editor routes dropped file URLs
+/// to QR import instead of inserting dragged paths into the focused field.
+@MainActor
+private struct QRDropAwareCodeField: NSViewRepresentable {
+    @Binding var text: String
+    let placeholder: String
+    let accessibilityLabel: String
+    let accessibilityHint: String
+    let onSubmit: @MainActor () -> Void
+    let onFileURLsDropped: @MainActor ([URL]) -> Bool
+    let onDragTargetingChanged: @MainActor (Bool) -> Void
+
+    static func hasFileURL(in pasteboard: NSPasteboard) -> Bool {
+        pasteboard.canReadObject(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true])
+    }
+
+    static func readFileURLs(from pasteboard: NSPasteboard) -> [URL] {
+        (pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]) ?? []
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(text: $text, onSubmit: onSubmit)
+    }
+
+    func makeNSView(context: Context) -> QRDropTextField {
+        let field = QRDropTextField(frame: .zero)
+        let customCell = QRDropTextFieldCell(textCell: "")
+        field.cell = customCell
+        field.delegate = context.coordinator
+        field.isEditable = true
+        field.isSelectable = true
+        field.isBordered = true
+        field.isBezeled = true
+        field.bezelStyle = .roundedBezel
+        field.usesSingleLineMode = true
+        field.cell?.sendsActionOnEndEditing = false
+        field.cell?.lineBreakMode = .byTruncatingTail
+        field.font = .monospacedSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
+        field.alignment = .left
+        field.userInterfaceLayoutDirection = .leftToRight
+        field.placeholderString = placeholder
+        field.stringValue = text
+        field.setAccessibilityLabel(accessibilityLabel)
+        field.setAccessibilityHelp(accessibilityHint)
+        field.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        field.setContentHuggingPriority(.required, for: .vertical)
+        field.registerForDraggedTypes([.fileURL])
+        field.onFileURLsDropped = onFileURLsDropped
+        field.onDragTargetingChanged = onDragTargetingChanged
+        customCell.onFileURLsDropped = onFileURLsDropped
+        customCell.onDragTargetingChanged = onDragTargetingChanged
+        return field
+    }
+
+    func updateNSView(_ nsView: QRDropTextField, context: Context) {
+        context.coordinator.text = $text
+        context.coordinator.onSubmit = onSubmit
+        if nsView.stringValue != text {
+            nsView.stringValue = text
+        }
+        if nsView.placeholderString != placeholder {
+            nsView.placeholderString = placeholder
+        }
+        nsView.setAccessibilityLabel(accessibilityLabel)
+        nsView.setAccessibilityHelp(accessibilityHint)
+        nsView.onFileURLsDropped = onFileURLsDropped
+        nsView.onDragTargetingChanged = onDragTargetingChanged
+        if let customCell = nsView.cell as? QRDropTextFieldCell {
+            customCell.onFileURLsDropped = onFileURLsDropped
+            customCell.onDragTargetingChanged = onDragTargetingChanged
+        }
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, NSTextFieldDelegate {
+        var text: Binding<String>
+        var onSubmit: @MainActor () -> Void
+
+        init(text: Binding<String>, onSubmit: @escaping @MainActor () -> Void) {
+            self.text = text
+            self.onSubmit = onSubmit
+        }
+
+        func controlTextDidChange(_ obj: Notification) {
+            guard let field = obj.object as? NSTextField else { return }
+            if text.wrappedValue != field.stringValue {
+                text.wrappedValue = field.stringValue
             }
         }
-        Task { @MainActor in
-            let payload = await decodeTask.value
-            capturedModel.completeQRImport(generation: generation, payload: payload)
+
+        func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+            if commandSelector == #selector(NSResponder.insertNewline(_:)) {
+                onSubmit()
+                return true
+            }
+            return false
         }
+    }
+}
+
+private final class QRDropFieldEditor: NSTextView {
+    var onFileURLsDropped: (@MainActor ([URL]) -> Bool)?
+    var onDragTargetingChanged: (@MainActor (Bool) -> Void)?
+
+    override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        if QRDropAwareCodeField.hasFileURL(in: sender.draggingPasteboard) {
+            onDragTargetingChanged?(true)
+            return .copy
+        }
+        return super.draggingEntered(sender)
+    }
+
+    override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        if QRDropAwareCodeField.hasFileURL(in: sender.draggingPasteboard) {
+            return .copy
+        }
+        return super.draggingUpdated(sender)
+    }
+
+    override func draggingExited(_ sender: (any NSDraggingInfo)?) {
+        onDragTargetingChanged?(false)
+        super.draggingExited(sender)
+    }
+
+    override func prepareForDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+        if QRDropAwareCodeField.hasFileURL(in: sender.draggingPasteboard) {
+            return true
+        }
+        return super.prepareForDragOperation(sender)
+    }
+
+    override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+        let urls = QRDropAwareCodeField.readFileURLs(from: sender.draggingPasteboard)
+        if !urls.isEmpty {
+            onDragTargetingChanged?(false)
+            return onFileURLsDropped?(urls) ?? false
+        }
+        return super.performDragOperation(sender)
+    }
+}
+
+private final class QRDropTextFieldCell: NSTextFieldCell {
+    private var customFieldEditor: QRDropFieldEditor?
+
+    var onFileURLsDropped: (@MainActor ([URL]) -> Bool)? {
+        didSet { customFieldEditor?.onFileURLsDropped = onFileURLsDropped }
+    }
+
+    var onDragTargetingChanged: (@MainActor (Bool) -> Void)? {
+        didSet { customFieldEditor?.onDragTargetingChanged = onDragTargetingChanged }
+    }
+
+    override func fieldEditor(for controlView: NSView) -> NSTextView? {
+        if let existing = customFieldEditor {
+            return existing
+        }
+        let editor = QRDropFieldEditor(frame: .zero)
+        editor.isFieldEditor = true
+        editor.isAutomaticSpellingCorrectionEnabled = false
+        editor.isContinuousSpellCheckingEnabled = false
+        editor.onFileURLsDropped = onFileURLsDropped
+        editor.onDragTargetingChanged = onDragTargetingChanged
+        editor.registerForDraggedTypes([.fileURL])
+        customFieldEditor = editor
+        return editor
+    }
+}
+
+private final class QRDropTextField: NSTextField {
+    var onFileURLsDropped: (@MainActor ([URL]) -> Bool)?
+    var onDragTargetingChanged: (@MainActor (Bool) -> Void)?
+
+    override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        if QRDropAwareCodeField.hasFileURL(in: sender.draggingPasteboard) {
+            onDragTargetingChanged?(true)
+            return .copy
+        }
+        return super.draggingEntered(sender)
+    }
+
+    override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        if QRDropAwareCodeField.hasFileURL(in: sender.draggingPasteboard) {
+            return .copy
+        }
+        return super.draggingUpdated(sender)
+    }
+
+    override func draggingExited(_ sender: (any NSDraggingInfo)?) {
+        onDragTargetingChanged?(false)
+        super.draggingExited(sender)
+    }
+
+    override func prepareForDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+        if QRDropAwareCodeField.hasFileURL(in: sender.draggingPasteboard) {
+            return true
+        }
+        return super.prepareForDragOperation(sender)
+    }
+
+    override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+        let urls = QRDropAwareCodeField.readFileURLs(from: sender.draggingPasteboard)
+        if !urls.isEmpty {
+            onDragTargetingChanged?(false)
+            return onFileURLsDropped?(urls) ?? false
+        }
+        return super.performDragOperation(sender)
     }
 }

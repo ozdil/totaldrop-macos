@@ -278,6 +278,7 @@ public final class MacAppModel {
     private var lastHandledURLAt: Date?
     private var isInitializing: Bool = true
     private var qrImportGeneration: UInt64 = 0
+    private var activeQRImportTask: Task<Void, Never>?
     private var isApplyingQRImport: Bool = false
 
     public init(
@@ -794,27 +795,39 @@ public final class MacAppModel {
         return res.displayCode
     }
 
-    /// Advances the QR import generation and returns a single-use token for an async decode.
+    /// Advances the QR import generation, cancels any previous decode task, and returns a single-use token.
     func beginQRImport() -> UInt64 {
+        activeQRImportTask?.cancel()
+        activeQRImportTask = nil
         qrImportGeneration &+= 1
         return qrImportGeneration
     }
 
-    /// Invalidates any in-flight QR import (called on edits, pastes, links, unsupported drops, and phase changes).
+    /// Tracks the background decode task for `generation`, cancelling immediately if already superseded.
+    func registerQRImportTask(_ task: Task<Void, Never>, generation: UInt64) {
+        guard qrImportGeneration == generation, phase == .idle else {
+            task.cancel()
+            return
+        }
+        activeQRImportTask = task
+    }
+
+    /// Invalidates and cancels any in-flight QR import (called on edits, pastes, links, unsupported drops, and phase changes).
     func invalidateQRImports() {
+        activeQRImportTask?.cancel()
+        activeQRImportTask = nil
         qrImportGeneration &+= 1
     }
 
-    /// Applies an async QR decode result only when `generation` is still current and Receive is idle.
+    /// Applies the first valid TotalDrop code among decoded QR payloads only when `generation` is still current and Receive is idle.
     @discardableResult
-    func completeQRImport(generation: UInt64, payload: String?) -> Bool {
+    func completeQRImport(generation: UInt64, payloads: [String]) -> Bool {
         guard phase == .idle, qrImportGeneration == generation else {
             return false
         }
+        activeQRImportTask = nil
         qrImportGeneration &+= 1
-        guard let payload,
-              let code = extractCodeFromClipboardText(payload)
-        else {
+        guard let code = payloads.prefix(64).lazy.compactMap({ extractCodeFromClipboardText($0) }).first else {
             transientBanner = t(
                 "receiveQrNotFound",
                 fallback: "There is no TotalDrop code in that image."
@@ -1581,6 +1594,10 @@ struct MacRootWindowView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(.thinMaterial)
+            }
+            .onChange(of: model.transientBanner) { _, newBanner in
+                guard let newBanner, !newBanner.isEmpty else { return }
+                AccessibilityNotification.Announcement(newBanner).post()
             }
         }
         .onAppear {
