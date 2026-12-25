@@ -190,5 +190,7 @@
   "settingsRelayServer": "Server relai",
   "settingsStunServer": "Server STUN",
   "launchAtLogin": "Jalankan saat masuk",
-  "launchAtLoginHint": "Siapkan TotalDrop di bar menu saat Anda masuk."
+  "launchAtLoginHint": "Buka TotalDrop secara otomatis saat Anda masuk.",
+  "launchAtLoginNeedsApproval": "Izinkan TotalDrop di Pengaturan Sistem > Item Login agar berjalan saat Anda masuk.",
+  "openLoginItemsSettings": "Buka Item Login"
 }

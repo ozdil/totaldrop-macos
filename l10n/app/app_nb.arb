@@ -190,5 +190,7 @@
   "settingsRelayServer": "Reléserver",
   "settingsStunServer": "STUN-server",
   "launchAtLogin": "Start ved pålogging",
-  "launchAtLoginHint": "Hold TotalDrop klar i menylinjen når du logger på."
+  "launchAtLoginHint": "Åpne TotalDrop automatisk når du logger på.",
+  "launchAtLoginNeedsApproval": "Tillat TotalDrop i Systeminnstillinger > Påloggingsobjekter for å starte ved pålogging.",
+  "openLoginItemsSettings": "Åpne påloggingsobjekter"
 }

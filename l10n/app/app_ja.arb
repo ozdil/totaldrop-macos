@@ -190,5 +190,7 @@
   "settingsRelayServer": "リレーサーバー",
   "settingsStunServer": "STUN サーバー",
   "launchAtLogin": "ログイン時に開く",
-  "launchAtLoginHint": "サインイン時に TotalDrop をメニューバーで待機させます。"
+  "launchAtLoginHint": "サインイン時に TotalDrop を自動的に開きます。",
+  "launchAtLoginNeedsApproval": "サインイン時に起動するには、システム設定 > ログイン項目で TotalDrop を許可してください。",
+  "openLoginItemsSettings": "ログイン項目を開く"
 }

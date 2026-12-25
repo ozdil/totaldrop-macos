@@ -190,5 +190,7 @@
   "settingsRelayServer": "Relæserver",
   "settingsStunServer": "STUN-server",
   "launchAtLogin": "Start ved login",
-  "launchAtLoginHint": "Hold TotalDrop klar i menulinjen, når du logger ind."
+  "launchAtLoginHint": "Åbn TotalDrop automatisk, når du logger ind.",
+  "launchAtLoginNeedsApproval": "Tillad TotalDrop under Systemindstillinger > Logind-emner for at starte ved logind.",
+  "openLoginItemsSettings": "Åbn logind-emner"
 }

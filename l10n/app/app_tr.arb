@@ -190,5 +190,7 @@
   "settingsRelayServer": "Aktarma sunucusu",
   "settingsStunServer": "STUN sunucusu",
   "launchAtLogin": "Oturum açıldığında başlat",
-  "launchAtLoginHint": "Oturum açtığınızda TotalDrop'u menü çubuğunda hazır tutun."
+  "launchAtLoginHint": "Oturum açtığınızda TotalDrop'u otomatik olarak açın.",
+  "launchAtLoginNeedsApproval": "Oturum açıldığında başlatmak için Sistem Ayarları > Oturum Açma Öğeleri'nden TotalDrop'a izin verin.",
+  "openLoginItemsSettings": "Oturum Açma Öğelerini aç"
 }

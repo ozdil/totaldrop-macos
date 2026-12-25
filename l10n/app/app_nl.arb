@@ -190,5 +190,7 @@
   "settingsRelayServer": "Relayserver",
   "settingsStunServer": "STUN-server",
   "launchAtLogin": "Open bij inloggen",
-  "launchAtLoginHint": "Houd TotalDrop klaar in de menubalk wanneer je inlogt."
+  "launchAtLoginHint": "Open TotalDrop automatisch wanneer u inlogt.",
+  "launchAtLoginNeedsApproval": "Sta TotalDrop toe in Systeeminstellingen > Inlogonderdelen om bij het inloggen te starten.",
+  "openLoginItemsSettings": "Inlogonderdelen openen"
 }

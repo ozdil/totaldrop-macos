@@ -11864,211 +11864,427 @@
         "ar": {
           "stringUnit": {
             "state": "needs_review",
-            "value": "إبقاء TotalDrop جاهزًا في شريط القوائم عند تسجيل الدخول."
+            "value": "افتح TotalDrop تلقائيًا عند تسجيل الدخول."
           }
         },
         "bn": {
           "stringUnit": {
             "state": "needs_review",
-            "value": "সাইন ইন করলে মেনু বারে TotalDrop প্রস্তুত রাখুন।"
+            "value": "সাইন ইন করলে স্বয়ংক্রিয়ভাবে TotalDrop খুলুন।"
           }
         },
         "cs": {
           "stringUnit": {
             "state": "needs_review",
-            "value": "Ponechat TotalDrop připravený v řádku nabídek po přihlášení."
+            "value": "Při přihlášení automaticky otevřít TotalDrop."
           }
         },
         "da": {
           "stringUnit": {
             "state": "needs_review",
-            "value": "Hold TotalDrop klar i menulinjen, når du logger ind."
+            "value": "Åbn TotalDrop automatisk, når du logger ind."
           }
         },
         "de": {
           "stringUnit": {
             "state": "needs_review",
-            "value": "TotalDrop nach der Anmeldung in der Menüleiste bereithalten."
+            "value": "TotalDrop beim Anmelden automatisch öffnen."
           }
         },
         "el": {
           "stringUnit": {
             "state": "needs_review",
-            "value": "Διατήρηση του TotalDrop έτοιμου στη γραμμή μενού κατά τη σύνδεση."
+            "value": "Αυτόματο άνοιγμα του TotalDrop κατά τη σύνδεση."
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Keep TotalDrop ready in the menu bar when you sign in."
+            "value": "Open TotalDrop automatically when you sign in."
           }
         },
         "es": {
           "stringUnit": {
             "state": "needs_review",
-            "value": "Mantener TotalDrop listo en la barra de menús al iniciar sesión."
+            "value": "Abrir TotalDrop automáticamente al iniciar sesión."
           }
         },
         "fa": {
           "stringUnit": {
             "state": "needs_review",
-            "value": "TotalDrop را هنگام ورود در نوار منو آماده نگه دارید."
+            "value": "هنگام ورود، TotalDrop به‌طور خودکار باز شود."
           }
         },
         "fi": {
           "stringUnit": {
             "state": "needs_review",
-            "value": "Pidä TotalDrop valmiina valikkopalkissa kirjautuessasi sisään."
+            "value": "Avaa TotalDrop automaattisesti kirjautuessasi sisään."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "needs_review",
-            "value": "Garder TotalDrop prêt dans la barre des menus à la connexion."
+            "value": "Ouvrir automatiquement TotalDrop à l'ouverture de session."
           }
         },
         "he": {
           "stringUnit": {
             "state": "needs_review",
-            "value": "TotalDrop יישאר זמין בשורת התפריטים בעת ההתחברות."
+            "value": "פתיחת TotalDrop באופן אוטומטי בעת ההתחברות."
           }
         },
         "hi": {
           "stringUnit": {
             "state": "needs_review",
-            "value": "साइन इन करने पर TotalDrop को मेनू बार में तैयार रखें।"
+            "value": "साइन इन करने पर TotalDrop अपने आप खोलें।"
           }
         },
         "hu": {
           "stringUnit": {
             "state": "needs_review",
-            "value": "A TotalDrop készenlétben tartása a menüsorban bejelentkezéskor."
+            "value": "A TotalDrop automatikus megnyitása bejelentkezéskor."
           }
         },
         "id": {
           "stringUnit": {
             "state": "needs_review",
-            "value": "Siapkan TotalDrop di bar menu saat Anda masuk."
+            "value": "Buka TotalDrop secara otomatis saat Anda masuk."
           }
         },
         "it": {
           "stringUnit": {
             "state": "needs_review",
-            "value": "Tieni TotalDrop pronto nella barra dei menu all'accesso."
+            "value": "Apri automaticamente TotalDrop all'accesso."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "needs_review",
-            "value": "サインイン時に TotalDrop をメニューバーで待機させます。"
+            "value": "サインイン時に TotalDrop を自動的に開きます。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "needs_review",
-            "value": "로그인할 때 메뉴 막대에서 TotalDrop을 바로 쓸 수 있게 둡니다."
+            "value": "로그인할 때 TotalDrop을 자동으로 엽니다."
           }
         },
         "ms": {
           "stringUnit": {
             "state": "needs_review",
-            "value": "Pastikan TotalDrop sedia pada bar menu apabila anda log masuk."
+            "value": "Buka TotalDrop secara automatik apabila anda log masuk."
           }
         },
         "nb": {
           "stringUnit": {
             "state": "needs_review",
-            "value": "Hold TotalDrop klar i menylinjen når du logger på."
+            "value": "Åpne TotalDrop automatisk når du logger på."
           }
         },
         "nl": {
           "stringUnit": {
             "state": "needs_review",
-            "value": "Houd TotalDrop klaar in de menubalk wanneer je inlogt."
+            "value": "Open TotalDrop automatisch wanneer u inlogt."
           }
         },
         "pl": {
           "stringUnit": {
             "state": "needs_review",
-            "value": "Trzymaj TotalDrop w gotowości na pasku menu po zalogowaniu."
+            "value": "Otwieraj TotalDrop automatycznie po zalogowaniu."
           }
         },
         "pt-BR": {
           "stringUnit": {
             "state": "needs_review",
-            "value": "Mantenha o TotalDrop pronto na barra de menus ao entrar."
+            "value": "Abrir o TotalDrop automaticamente ao entrar."
           }
         },
         "pt-PT": {
           "stringUnit": {
             "state": "needs_review",
-            "value": "Manter o TotalDrop pronto na barra de menus ao iniciar sessão."
+            "value": "Abrir o TotalDrop automaticamente ao iniciar sessão."
           }
         },
         "ro": {
           "stringUnit": {
             "state": "needs_review",
-            "value": "Păstrează TotalDrop pregătit în bara de meniuri la conectare."
+            "value": "Deschide automat TotalDrop la conectare."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "needs_review",
-            "value": "Держать TotalDrop готовым в строке меню после входа в систему."
+            "value": "Автоматически открывать TotalDrop при входе в систему."
           }
         },
         "sv": {
           "stringUnit": {
             "state": "needs_review",
-            "value": "Håll TotalDrop redo i menyraden när du loggar in."
+            "value": "Öppna TotalDrop automatiskt när du loggar in."
           }
         },
         "sw": {
           "stringUnit": {
             "state": "needs_review",
-            "value": "Weka TotalDrop tayari kwenye mwambaa wa menyu unapoingia."
+            "value": "Fungua TotalDrop kiotomatiki unapoingia."
           }
         },
         "th": {
           "stringUnit": {
             "state": "needs_review",
-            "value": "เตรียม TotalDrop ให้พร้อมในแถบเมนูเมื่อคุณเข้าสู่ระบบ"
+            "value": "เปิด TotalDrop โดยอัตโนมัติเมื่อคุณลงชื่อเข้าใช้"
           }
         },
         "tr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Oturum açtığınızda TotalDrop'u menü çubuğunda hazır tutun."
+            "value": "Oturum açtığınızda TotalDrop'u otomatik olarak açın."
           }
         },
         "uk": {
           "stringUnit": {
             "state": "needs_review",
-            "value": "Тримати TotalDrop готовим у рядку меню після входу в систему."
+            "value": "Автоматично відкривати TotalDrop під час входу в систему."
           }
         },
         "ur": {
           "stringUnit": {
             "state": "needs_review",
-            "value": "سائن ان کرتے وقت TotalDrop کو مینو بار میں تیار رکھیں۔"
+            "value": "سائن ان کرتے وقت TotalDrop کو خودکار طور پر کھولیں۔"
           }
         },
         "vi": {
           "stringUnit": {
             "state": "needs_review",
-            "value": "Giữ TotalDrop sẵn sàng trên thanh menu khi bạn đăng nhập."
+            "value": "Tự động mở TotalDrop khi bạn đăng nhập."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "needs_review",
-            "value": "登录时在菜单栏中保持 TotalDrop 就绪。"
+            "value": "登录时自动打开 TotalDrop。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "needs_review",
-            "value": "登入時在選單列中保持 TotalDrop 就緒。"
+            "value": "登入時自動開啟 TotalDrop。"
+          }
+        }
+      }
+    },
+    "launchAtLoginNeedsApproval": {
+      "comment": "Settings warning shown when macOS Login Items status is requiresApproval",
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "اسمح لـ TotalDrop في إعدادات النظام > عناصر تسجيل الدخول للبدء عند تسجيل الدخول."
+          }
+        },
+        "bn": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "সাইন ইন করার সময় চালু হতে System Settings > Login Items-এ TotalDrop অনুমোদন করুন।"
+          }
+        },
+        "cs": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Chcete-li spouštět TotalDrop při přihlášení, povolte jej v Nastavení systému > Položky přihlášení."
+          }
+        },
+        "da": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Tillad TotalDrop under Systemindstillinger > Logind-emner for at starte ved logind."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Erlaube TotalDrop in den Systemeinstellungen > Anmeldeobjekte, damit es beim Anmelden startet."
+          }
+        },
+        "el": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Επιτρέψτε το TotalDrop στις Ρυθμίσεις συστήματος > Στοιχεία σύνδεσης για να ξεκινά κατά τη σύνδεση."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Allow TotalDrop in System Settings > Login Items to start when you sign in."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Permite TotalDrop en Ajustes del Sistema > Ítems de inicio de sesión para que se abra al iniciar sesión."
+          }
+        },
+        "fa": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "برای اجرا هنگام ورود، در تنظیمات سیستم > موارد ورود به TotalDrop اجازه دهید."
+          }
+        },
+        "fi": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Salli TotalDrop Järjestelmäasetukset > Kirjautumiskohteet -kohdassa, jotta se käynnistyy kirjautuessa."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Autorisez TotalDrop dans Réglages Système > Ouverture pour qu'il démarre à la connexion."
+          }
+        },
+        "he": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "יש לאפשר את TotalDrop בהגדרות המערכת > פריטי התחברות כדי שייפתח בעת ההתחברות."
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "साइन इन पर शुरू होने के लिए System Settings > Login Items में TotalDrop को अनुमति दें।"
+          }
+        },
+        "hu": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Engedélyezze a TotalDrop alkalmazást a Rendszerbeállítások > Bejelentkezési elemek részben, hogy bejelentkezéskor elinduljon."
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Izinkan TotalDrop di Pengaturan Sistem > Item Login agar berjalan saat Anda masuk."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Consenti TotalDrop in Impostazioni di Sistema > Elementi login per avviarlo all'accesso."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "サインイン時に起動するには、システム設定 > ログイン項目で TotalDrop を許可してください。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "로그인 시 시작하려면 시스템 설정 > 로그인 항목에서 TotalDrop을 허용하세요."
+          }
+        },
+        "ms": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Benarkan TotalDrop dalam Seting Sistem > Item Log Masuk supaya bermula semasa log masuk."
+          }
+        },
+        "nb": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Tillat TotalDrop i Systeminnstillinger > Påloggingsobjekter for å starte ved pålogging."
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Sta TotalDrop toe in Systeeminstellingen > Inlogonderdelen om bij het inloggen te starten."
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Zezwól na TotalDrop w Ustawieniach systemowych > Elementy logowania, aby uruchamiał się przy logowaniu."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Permita o TotalDrop em Ajustes do Sistema > Itens de Início para abrir ao entrar."
+          }
+        },
+        "pt-PT": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Permita o TotalDrop nas Definições do Sistema > Itens de início de sessão para iniciar ao entrar."
+          }
+        },
+        "ro": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Permite TotalDrop în Configurări sistem > Articole de conectare pentru a porni la conectare."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Разрешите TotalDrop в Системных настройках > Объекты входа, чтобы запускать его при входе."
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Tillåt TotalDrop i Systeminställningar > Inloggningsobjekt för att starta vid inloggning."
+          }
+        },
+        "sw": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Ruhusu TotalDrop katika Mipangilio ya Mfumo > Vipengee vya Kuingia ili ianze unapoingia."
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "อนุญาต TotalDrop ในการตั้งค่าระบบ > รายการเข้าสู่ระบบ เพื่อให้เริ่มทำงานเมื่อลงชื่อเข้าใช้"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Oturum açıldığında başlatmak için Sistem Ayarları > Oturum Açma Öğeleri'nden TotalDrop'a izin verin."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Дозвольте TotalDrop у Системних параметрах > Об'єкти входу, щоб запускати його під час входу."
+          }
+        },
+        "ur": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "سائن ان پر شروع کرنے کے لیے سسٹم سیٹنگز > لاگ اِن آئٹمز میں TotalDrop کی اجازت دیں۔"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Cho phép TotalDrop trong Cài đặt hệ thống > Mục đăng nhập để khởi động khi đăng nhập."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "请在“系统设置”>“登录项”中允许 TotalDrop，以便在登录时启动。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "請在「系統設定」>「登入項目」中允許 TotalDrop，以便在登入時啟動。"
           }
         }
       }
@@ -14011,6 +14227,222 @@
           "stringUnit": {
             "state": "needs_review",
             "value": "開啟資料夾"
+          }
+        }
+      }
+    },
+    "openLoginItemsSettings": {
+      "comment": "Settings button that opens macOS System Settings Login Items page",
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "فتح عناصر تسجيل الدخول"
+          }
+        },
+        "bn": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "লগইন আইটেম খুলুন"
+          }
+        },
+        "cs": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Otevřít položky přihlášení"
+          }
+        },
+        "da": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Åbn logind-emner"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Anmeldeobjekte öffnen"
+          }
+        },
+        "el": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Άνοιγμα στοιχείων σύνδεσης"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open Login Items"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Abrir ítems de inicio"
+          }
+        },
+        "fa": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "باز کردن موارد ورود"
+          }
+        },
+        "fi": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Avaa kirjautumiskohteet"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Ouvrir Ouverture"
+          }
+        },
+        "he": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "פתיחת פריטי התחברות"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "लॉगिन आइटम खोलें"
+          }
+        },
+        "hu": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Bejelentkezési elemek megnyitása"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Buka Item Login"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Apri Elementi login"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "ログイン項目を開く"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "로그인 항목 열기"
+          }
+        },
+        "ms": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Buka Item Log Masuk"
+          }
+        },
+        "nb": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Åpne påloggingsobjekter"
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Inlogonderdelen openen"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Otwórz elementy logowania"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Abrir Itens de Início"
+          }
+        },
+        "pt-PT": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Abrir itens de início"
+          }
+        },
+        "ro": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Deschide articolele de conectare"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Открыть Объекты входа"
+          }
+        },
+        "sv": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Öppna inloggningsobjekt"
+          }
+        },
+        "sw": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Fungua Vipengee vya Kuingia"
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "เปิดรายการเข้าสู่ระบบ"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Oturum Açma Öğelerini aç"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Відкрити Об'єкти входу"
+          }
+        },
+        "ur": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "لاگ اِن آئٹمز کھولیں"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Mở Mục đăng nhập"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "打开登录项"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "開啟登入項目"
           }
         }
       }
@@ -31179,7 +31611,7 @@
         "ru": {
           "stringUnit": {
             "state": "needs_review",
-            "value": "Сервер ретрансляции"
+            "value": "Ретранслятор"
           }
         },
         "sv": {
@@ -31209,7 +31641,7 @@
         "uk": {
           "stringUnit": {
             "state": "needs_review",
-            "value": "Сервер ретрансляції"
+            "value": "Ретранслятор"
           }
         },
         "ur": {

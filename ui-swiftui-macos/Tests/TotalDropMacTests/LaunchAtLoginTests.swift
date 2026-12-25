@@ -10,6 +10,7 @@ private final class MockLaunchAtLoginController: MacLaunchAtLoginControlling, @u
     var currentStatus: MacLaunchAtLoginStatus
     var nextError: Error?
     var calls: [Bool] = []
+    var openSettingsCalls: Int = 0
     var statusAfterEnable: MacLaunchAtLoginStatus = .enabled
 
     init(initialStatus: MacLaunchAtLoginStatus = .disabled) {
@@ -30,6 +31,12 @@ private final class MockLaunchAtLoginController: MacLaunchAtLoginControlling, @u
             throw err
         }
         currentStatus = enabled ? statusAfterEnable : .disabled
+    }
+
+    func openSystemSettingsLoginItems() {
+        lock.lock()
+        defer { lock.unlock() }
+        openSettingsCalls += 1
     }
 }
 
@@ -66,7 +73,7 @@ struct LaunchAtLoginTests {
         #expect(model.launchAtLoginErrorMessage == model.t("errorOther", fallback: "Something went wrong."))
         #expect(controller.calls == [true])
 
-        // Enable returning requiresApproval clears error and treats item as registered.
+        // Enable returning requiresApproval clears error, stays registered, and opens System Settings on demand.
         controller.nextError = nil
         controller.statusAfterEnable = .requiresApproval
         #expect(model.setLaunchAtLogin(true))
@@ -74,6 +81,9 @@ struct LaunchAtLoginTests {
         #expect(model.launchAtLoginStatus.isRegistered)
         #expect(model.launchAtLoginErrorMessage == nil)
         #expect(controller.calls == [true, true])
+
+        model.openLaunchAtLoginSettings()
+        #expect(controller.openSettingsCalls == 1)
 
         // Unregister failure from .requiresApproval keeps status and surfaces errorOther.
         controller.nextError = TestLoginItemError.registrationDenied
@@ -112,7 +122,7 @@ struct LaunchAtLoginTests {
         #expect(model.launchAtLoginErrorMessage == model.t("errorOther", fallback: "Something went wrong."))
     }
 
-    @Test("MacAppModel maps .notFound as unregistered and handles failed registration")
+    @Test("MacAppModel treats .notFound as unregistered and allows transitioning to .enabled")
     @MainActor
     func launchAtLoginNotFoundState() {
         let suite = "app.totaldrop.mac.tests.\(UUID().uuidString)"
@@ -135,9 +145,17 @@ struct LaunchAtLoginTests {
         #expect(!model.setLaunchAtLogin(true))
         #expect(model.launchAtLoginStatus == .notFound)
         #expect(model.launchAtLoginErrorMessage == model.t("errorOther", fallback: "Something went wrong."))
+
+        // Freshly installed / unregistered apps can return .notFound before register() succeeds.
+        controller.nextError = nil
+        controller.statusAfterEnable = .enabled
+        #expect(model.setLaunchAtLogin(true))
+        #expect(model.launchAtLoginStatus == .enabled)
+        #expect(model.launchAtLoginStatus.isRegistered)
+        #expect(model.launchAtLoginErrorMessage == nil)
     }
 
-    @Test("All 6 new macOS-specific l10n keys load non-empty localized text across key and RTL locales")
+    @Test("All 8 new macOS-specific l10n keys load non-empty localized text across key and RTL locales")
     func newMacOSLocalizationKeysPresentInRustBundle() {
         let bridge = LiveRustMacBridge()
         let requiredKeys = [
@@ -147,9 +165,11 @@ struct LaunchAtLoginTests {
             "settingsStunServer",
             "launchAtLogin",
             "launchAtLoginHint",
+            "launchAtLoginNeedsApproval",
+            "openLoginItemsSettings",
         ]
         let rtlLocales: Set<String> = ["ar-SA", "fa-IR", "he-IL", "ur-PK"]
-        let checkedLocales = ["en-US", "tr-TR", "ar-SA", "fa-IR", "he-IL", "ur-PK", "pt-BR", "pt-PT", "zh-Hant-TW"]
+        let checkedLocales = ["en-US", "tr-TR", "ar-SA", "fa-IR", "he-IL", "ur-PK", "pt-BR", "pt-PT", "ru-RU", "uk-UA", "zh-Hant-TW"]
         for lang in checkedLocales {
             let bundle = bridge.loadUIBundle(preferredLanguages: [lang], numericLocale: nil)
             for key in requiredKeys {
@@ -162,13 +182,16 @@ struct LaunchAtLoginTests {
                 #expect(bundle.strings["settingsRelayServer"] == "Aktarma sunucusu")
                 #expect(bundle.strings["settingsStunServer"] == "STUN sunucusu")
                 #expect(bundle.strings["launchAtLogin"] == "Oturum açıldığında başlat")
-                #expect(bundle.strings["launchAtLoginHint"] == "Oturum açtığınızda TotalDrop'u menü çubuğunda hazır tutun.")
+                #expect(bundle.strings["launchAtLoginHint"] == "Oturum açtığınızda TotalDrop'u otomatik olarak açın.")
             }
             if lang == "he-IL" {
                 #expect(bundle.strings["quitTotalDrop"] == "יציאה מ־TotalDrop")
             }
             if lang == "pt-BR" {
                 #expect(bundle.strings["launchAtLogin"] == "Abrir ao entrar")
+            }
+            if lang == "ru-RU" || lang == "uk-UA" {
+                #expect(bundle.strings["settingsRelayServer"] == "Ретранслятор")
             }
             if rtlLocales.contains(lang) {
                 #expect(bundle.isRtl, "Expected RTL for locale '\(lang)'")

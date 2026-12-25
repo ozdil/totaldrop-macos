@@ -22,6 +22,7 @@ public enum MacLaunchAtLoginStatus: Equatable, Sendable {
 public protocol MacLaunchAtLoginControlling: Sendable {
     func status() -> MacLaunchAtLoginStatus
     func setEnabled(_ enabled: Bool) throws
+    func openSystemSettingsLoginItems()
 }
 
 /// Production login-item controller backed by `SMAppService.mainApp`.
@@ -49,5 +50,9 @@ public struct LiveMacLaunchAtLoginController: MacLaunchAtLoginControlling, Senda
         } else {
             try SMAppService.mainApp.unregister()
         }
+    }
+
+    public func openSystemSettingsLoginItems() {
+        SMAppService.openSystemSettingsLoginItems()
     }
 }

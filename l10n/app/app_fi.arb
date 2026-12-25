@@ -190,5 +190,7 @@
   "settingsRelayServer": "Välityspalvelin",
   "settingsStunServer": "STUN-palvelin",
   "launchAtLogin": "Käynnistä kirjautuessa",
-  "launchAtLoginHint": "Pidä TotalDrop valmiina valikkopalkissa kirjautuessasi sisään."
+  "launchAtLoginHint": "Avaa TotalDrop automaattisesti kirjautuessasi sisään.",
+  "launchAtLoginNeedsApproval": "Salli TotalDrop Järjestelmäasetukset > Kirjautumiskohteet -kohdassa, jotta se käynnistyy kirjautuessa.",
+  "openLoginItemsSettings": "Avaa kirjautumiskohteet"
 }

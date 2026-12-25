@@ -190,5 +190,7 @@
   "settingsRelayServer": "Serwer pośredniczący",
   "settingsStunServer": "Serwer STUN",
   "launchAtLogin": "Uruchamiaj przy logowaniu",
-  "launchAtLoginHint": "Trzymaj TotalDrop w gotowości na pasku menu po zalogowaniu."
+  "launchAtLoginHint": "Otwieraj TotalDrop automatycznie po zalogowaniu.",
+  "launchAtLoginNeedsApproval": "Zezwól na TotalDrop w Ustawieniach systemowych > Elementy logowania, aby uruchamiał się przy logowaniu.",
+  "openLoginItemsSettings": "Otwórz elementy logowania"
 }

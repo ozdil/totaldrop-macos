@@ -190,5 +190,7 @@
   "settingsRelayServer": "Reläserver",
   "settingsStunServer": "STUN-server",
   "launchAtLogin": "Öppna vid inloggning",
-  "launchAtLoginHint": "Håll TotalDrop redo i menyraden när du loggar in."
+  "launchAtLoginHint": "Öppna TotalDrop automatiskt när du loggar in.",
+  "launchAtLoginNeedsApproval": "Tillåt TotalDrop i Systeminställningar > Inloggningsobjekt för att starta vid inloggning.",
+  "openLoginItemsSettings": "Öppna inloggningsobjekt"
 }

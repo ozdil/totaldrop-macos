@@ -190,5 +190,7 @@
   "settingsRelayServer": "Serveur relais",
   "settingsStunServer": "Serveur STUN",
   "launchAtLogin": "Ouvrir à la connexion",
-  "launchAtLoginHint": "Garder TotalDrop prêt dans la barre des menus à la connexion."
+  "launchAtLoginHint": "Ouvrir automatiquement TotalDrop à l'ouverture de session.",
+  "launchAtLoginNeedsApproval": "Autorisez TotalDrop dans Réglages Système > Ouverture pour qu'il démarre à la connexion.",
+  "openLoginItemsSettings": "Ouvrir Ouverture"
 }

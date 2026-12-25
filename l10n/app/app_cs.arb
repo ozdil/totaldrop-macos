@@ -190,5 +190,7 @@
   "settingsRelayServer": "Zprostředkující server",
   "settingsStunServer": "Server STUN",
   "launchAtLogin": "Spustit při přihlášení",
-  "launchAtLoginHint": "Ponechat TotalDrop připravený v řádku nabídek po přihlášení."
+  "launchAtLoginHint": "Při přihlášení automaticky otevřít TotalDrop.",
+  "launchAtLoginNeedsApproval": "Chcete-li spouštět TotalDrop při přihlášení, povolte jej v Nastavení systému > Položky přihlášení.",
+  "openLoginItemsSettings": "Otevřít položky přihlášení"
 }

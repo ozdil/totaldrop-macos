@@ -190,5 +190,7 @@
   "settingsRelayServer": "Server releu",
   "settingsStunServer": "Server STUN",
   "launchAtLogin": "Pornește la autentificare",
-  "launchAtLoginHint": "Păstrează TotalDrop pregătit în bara de meniuri la conectare."
+  "launchAtLoginHint": "Deschide automat TotalDrop la conectare.",
+  "launchAtLoginNeedsApproval": "Permite TotalDrop în Configurări sistem > Articole de conectare pentru a porni la conectare.",
+  "openLoginItemsSettings": "Deschide articolele de conectare"
 }

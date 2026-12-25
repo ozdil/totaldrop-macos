@@ -190,5 +190,7 @@
   "settingsRelayServer": "Διακομιστής αναμετάδοσης",
   "settingsStunServer": "Διακομιστής STUN",
   "launchAtLogin": "Εκκίνηση κατά τη σύνδεση",
-  "launchAtLoginHint": "Διατήρηση του TotalDrop έτοιμου στη γραμμή μενού κατά τη σύνδεση."
+  "launchAtLoginHint": "Αυτόματο άνοιγμα του TotalDrop κατά τη σύνδεση.",
+  "launchAtLoginNeedsApproval": "Επιτρέψτε το TotalDrop στις Ρυθμίσεις συστήματος > Στοιχεία σύνδεσης για να ξεκινά κατά τη σύνδεση.",
+  "openLoginItemsSettings": "Άνοιγμα στοιχείων σύνδεσης"
 }

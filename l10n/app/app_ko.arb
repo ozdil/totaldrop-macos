@@ -190,5 +190,7 @@
   "settingsRelayServer": "릴레이 서버",
   "settingsStunServer": "STUN 서버",
   "launchAtLogin": "로그인 시 열기",
-  "launchAtLoginHint": "로그인할 때 메뉴 막대에서 TotalDrop을 바로 쓸 수 있게 둡니다."
+  "launchAtLoginHint": "로그인할 때 TotalDrop을 자동으로 엽니다.",
+  "launchAtLoginNeedsApproval": "로그인 시 시작하려면 시스템 설정 > 로그인 항목에서 TotalDrop을 허용하세요.",
+  "openLoginItemsSettings": "로그인 항목 열기"
 }

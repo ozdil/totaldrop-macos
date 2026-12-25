@@ -190,5 +190,7 @@
   "settingsRelayServer": "Máy chủ chuyển tiếp",
   "settingsStunServer": "Máy chủ STUN",
   "launchAtLogin": "Mở khi đăng nhập",
-  "launchAtLoginHint": "Giữ TotalDrop sẵn sàng trên thanh menu khi bạn đăng nhập."
+  "launchAtLoginHint": "Tự động mở TotalDrop khi bạn đăng nhập.",
+  "launchAtLoginNeedsApproval": "Cho phép TotalDrop trong Cài đặt hệ thống > Mục đăng nhập để khởi động khi đăng nhập.",
+  "openLoginItemsSettings": "Mở Mục đăng nhập"
 }

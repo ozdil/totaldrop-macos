@@ -190,5 +190,7 @@
   "settingsRelayServer": "Server di inoltro",
   "settingsStunServer": "Server STUN",
   "launchAtLogin": "Avvia al login",
-  "launchAtLoginHint": "Tieni TotalDrop pronto nella barra dei menu all'accesso."
+  "launchAtLoginHint": "Apri automaticamente TotalDrop all'accesso.",
+  "launchAtLoginNeedsApproval": "Consenti TotalDrop in Impostazioni di Sistema > Elementi login per avviarlo all'accesso.",
+  "openLoginItemsSettings": "Apri Elementi login"
 }
