@@ -190,5 +190,7 @@
   "settingsRelayServer": "שרת ממסר",
   "settingsStunServer": "שרת STUN",
   "launchAtLogin": "הפעלה בהתחברות",
-  "launchAtLoginHint": "TotalDrop יישאר זמין בשורת התפריטים בעת ההתחברות."
+  "launchAtLoginHint": "פתיחת TotalDrop באופן אוטומטי בעת ההתחברות.",
+  "launchAtLoginNeedsApproval": "יש לאפשר את TotalDrop בהגדרות המערכת > פריטי התחברות כדי שייפתח בעת ההתחברות.",
+  "openLoginItemsSettings": "פתיחת פריטי התחברות"
 }

@@ -190,5 +190,7 @@
   "settingsRelayServer": "রিলে সার্ভার",
   "settingsStunServer": "STUN সার্ভার",
   "launchAtLogin": "লগইন করলে চালু করুন",
-  "launchAtLoginHint": "সাইন ইন করলে মেনু বারে TotalDrop প্রস্তুত রাখুন।"
+  "launchAtLoginHint": "সাইন ইন করলে স্বয়ংক্রিয়ভাবে TotalDrop খুলুন।",
+  "launchAtLoginNeedsApproval": "সাইন ইন করার সময় চালু হতে System Settings > Login Items-এ TotalDrop অনুমোদন করুন।",
+  "openLoginItemsSettings": "লগইন আইটেম খুলুন"
 }

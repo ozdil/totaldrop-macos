@@ -190,5 +190,7 @@
   "settingsRelayServer": "سرور رله",
   "settingsStunServer": "سرور STUN",
   "launchAtLogin": "اجرا هنگام ورود",
-  "launchAtLoginHint": "TotalDrop را هنگام ورود در نوار منو آماده نگه دارید."
+  "launchAtLoginHint": "هنگام ورود، TotalDrop به‌طور خودکار باز شود.",
+  "launchAtLoginNeedsApproval": "برای اجرا هنگام ورود، در تنظیمات سیستم > موارد ورود به TotalDrop اجازه دهید.",
+  "openLoginItemsSettings": "باز کردن موارد ورود"
 }

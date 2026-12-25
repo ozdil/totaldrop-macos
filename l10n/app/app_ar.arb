@@ -190,5 +190,7 @@
   "settingsRelayServer": "خادم الترحيل",
   "settingsStunServer": "خادم STUN",
   "launchAtLogin": "التشغيل عند تسجيل الدخول",
-  "launchAtLoginHint": "إبقاء TotalDrop جاهزًا في شريط القوائم عند تسجيل الدخول."
+  "launchAtLoginHint": "افتح TotalDrop تلقائيًا عند تسجيل الدخول.",
+  "launchAtLoginNeedsApproval": "اسمح لـ TotalDrop في إعدادات النظام > عناصر تسجيل الدخول للبدء عند تسجيل الدخول.",
+  "openLoginItemsSettings": "فتح عناصر تسجيل الدخول"
 }

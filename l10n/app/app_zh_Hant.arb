@@ -190,5 +190,7 @@
   "settingsRelayServer": "中繼伺服器",
   "settingsStunServer": "STUN 伺服器",
   "launchAtLogin": "登入時開啟",
-  "launchAtLoginHint": "登入時在選單列中保持 TotalDrop 就緒。"
+  "launchAtLoginHint": "登入時自動開啟 TotalDrop。",
+  "launchAtLoginNeedsApproval": "請在「系統設定」>「登入項目」中允許 TotalDrop，以便在登入時啟動。",
+  "openLoginItemsSettings": "開啟登入項目"
 }

@@ -187,8 +187,10 @@
   "settingsBackgroundOpen": "Настройки батареи",
   "quitTotalDrop": "Выйти из TotalDrop",
   "chooseFolder": "Выбрать папку",
-  "settingsRelayServer": "Сервер ретрансляции",
+  "settingsRelayServer": "Ретранслятор",
   "settingsStunServer": "Сервер STUN",
   "launchAtLogin": "Запускать при входе",
-  "launchAtLoginHint": "Держать TotalDrop готовым в строке меню после входа в систему."
+  "launchAtLoginHint": "Автоматически открывать TotalDrop при входе в систему.",
+  "launchAtLoginNeedsApproval": "Разрешите TotalDrop в Системных настройках > Объекты входа, чтобы запускать его при входе.",
+  "openLoginItemsSettings": "Открыть Объекты входа"
 }

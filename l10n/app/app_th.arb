@@ -190,5 +190,7 @@
   "settingsRelayServer": "เซิร์ฟเวอร์รีเลย์",
   "settingsStunServer": "เซิร์ฟเวอร์ STUN",
   "launchAtLogin": "เปิดเมื่อเข้าสู่ระบบ",
-  "launchAtLoginHint": "เตรียม TotalDrop ให้พร้อมในแถบเมนูเมื่อคุณเข้าสู่ระบบ"
+  "launchAtLoginHint": "เปิด TotalDrop โดยอัตโนมัติเมื่อคุณลงชื่อเข้าใช้",
+  "launchAtLoginNeedsApproval": "อนุญาต TotalDrop ในการตั้งค่าระบบ > รายการเข้าสู่ระบบ เพื่อให้เริ่มทำงานเมื่อลงชื่อเข้าใช้",
+  "openLoginItemsSettings": "เปิดรายการเข้าสู่ระบบ"
 }

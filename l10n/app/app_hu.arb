@@ -190,5 +190,7 @@
   "settingsRelayServer": "Továbbító szerver",
   "settingsStunServer": "STUN szerver",
   "launchAtLogin": "Indítás bejelentkezéskor",
-  "launchAtLoginHint": "A TotalDrop készenlétben tartása a menüsorban bejelentkezéskor."
+  "launchAtLoginHint": "A TotalDrop automatikus megnyitása bejelentkezéskor.",
+  "launchAtLoginNeedsApproval": "Engedélyezze a TotalDrop alkalmazást a Rendszerbeállítások > Bejelentkezési elemek részben, hogy bejelentkezéskor elinduljon.",
+  "openLoginItemsSettings": "Bejelentkezési elemek megnyitása"
 }

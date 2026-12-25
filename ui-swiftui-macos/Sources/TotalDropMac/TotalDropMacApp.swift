@@ -5,6 +5,7 @@ import AppKit
 import Foundation
 import IOKit.pwr_mgt
 import Observation
+import OSLog
 import SwiftUI
 
 /// Primary navigation tabs inside the macOS window.
@@ -330,6 +331,13 @@ public final class MacAppModel {
         }
     }
 
+    private static let loginItemLogger = Logger(subsystem: "app.totaldrop.mac", category: "launch-at-login")
+
+    /// Opens macOS System Settings › General › Login Items so the user can approve the login item.
+    public func openLaunchAtLoginSettings() {
+        launchAtLoginController.openSystemSettingsLoginItems()
+    }
+
     /// Registers or unregisters TotalDrop as a macOS login item via `SMAppService.mainApp`.
     /// Resyncs `launchAtLoginStatus` from the controller on both success and failure so the
     /// UI toggle always reflects the real system state.
@@ -341,6 +349,10 @@ public final class MacAppModel {
             launchAtLoginStatus = launchAtLoginController.status()
             return true
         } catch {
+            let nsError = error as NSError
+            Self.loginItemLogger.error(
+                "Launch at login update failed (enabled=\(enabled, privacy: .public), domain=\(nsError.domain, privacy: .public), code=\(nsError.code, privacy: .public))"
+            )
             launchAtLoginStatus = launchAtLoginController.status()
             launchAtLoginErrorMessage = t("errorOther", fallback: "Something went wrong.")
             return false
@@ -1660,16 +1672,33 @@ struct MacSettingsView: View {
                         }
                     )
                 )
-                .disabled(model.launchAtLoginStatus == .notFound)
                 Text(
                     model.t(
                         "launchAtLoginHint",
-                        fallback: "Keep TotalDrop ready in the menu bar when you sign in."
+                        fallback: "Open TotalDrop automatically when you sign in."
                     )
                 )
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+                if model.launchAtLoginStatus == .requiresApproval {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Label(
+                            model.t(
+                                "launchAtLoginNeedsApproval",
+                                fallback: "Allow TotalDrop in System Settings > Login Items to start when you sign in."
+                            ),
+                            systemImage: "exclamationmark.triangle.fill"
+                        )
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                        Button(model.t("openLoginItemsSettings", fallback: "Open Login Items")) {
+                            model.openLaunchAtLoginSettings()
+                        }
+                        .controlSize(.small)
+                    }
+                }
                 if let loginErr = model.launchAtLoginErrorMessage {
                     Label(loginErr, systemImage: "exclamationmark.triangle.fill")
                         .font(.caption)
@@ -1679,29 +1708,41 @@ struct MacSettingsView: View {
             }
 
             Section(model.t("settingsServer", fallback: "Rendezvous server")) {
-                TextField(
-                    model.t("settingsServer", fallback: "Rendezvous server"),
-                    text: $rendezvousDraft,
-                    prompt: Text(MacSettingsSnapshot.defaultRendezvousServer)
-                )
-                .autocorrectionDisabled(true)
-                .environment(\.layoutDirection, .leftToRight)
+                LabeledContent(model.t("settingsServer", fallback: "Rendezvous server")) {
+                    TextField(
+                        "",
+                        text: $rendezvousDraft,
+                        prompt: Text(MacSettingsSnapshot.defaultRendezvousServer)
+                    )
+                    .labelsHidden()
+                    .autocorrectionDisabled(true)
+                    .environment(\.layoutDirection, .leftToRight)
+                    .accessibilityLabel(model.t("settingsServer", fallback: "Rendezvous server"))
+                }
 
-                TextField(
-                    model.t("settingsRelayServer", fallback: "Relay server"),
-                    text: $relayDraft,
-                    prompt: Text(MacSettingsSnapshot.defaultRelayServer)
-                )
-                .autocorrectionDisabled(true)
-                .environment(\.layoutDirection, .leftToRight)
+                LabeledContent(model.t("settingsRelayServer", fallback: "Relay server")) {
+                    TextField(
+                        "",
+                        text: $relayDraft,
+                        prompt: Text(MacSettingsSnapshot.defaultRelayServer)
+                    )
+                    .labelsHidden()
+                    .autocorrectionDisabled(true)
+                    .environment(\.layoutDirection, .leftToRight)
+                    .accessibilityLabel(model.t("settingsRelayServer", fallback: "Relay server"))
+                }
 
-                TextField(
-                    model.t("settingsStunServer", fallback: "STUN server"),
-                    text: $stunDraft,
-                    prompt: Text(MacSettingsSnapshot.defaultStunServer)
-                )
-                .autocorrectionDisabled(true)
-                .environment(\.layoutDirection, .leftToRight)
+                LabeledContent(model.t("settingsStunServer", fallback: "STUN server")) {
+                    TextField(
+                        "",
+                        text: $stunDraft,
+                        prompt: Text(MacSettingsSnapshot.defaultStunServer)
+                    )
+                    .labelsHidden()
+                    .autocorrectionDisabled(true)
+                    .environment(\.layoutDirection, .leftToRight)
+                    .accessibilityLabel(model.t("settingsStunServer", fallback: "STUN server"))
+                }
 
                 Text(
                     model.t(

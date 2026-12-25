@@ -190,5 +190,7 @@
   "settingsRelayServer": "Seva ya kati",
   "settingsStunServer": "Seva ya STUN",
   "launchAtLogin": "Fungua unapoingia",
-  "launchAtLoginHint": "Weka TotalDrop tayari kwenye mwambaa wa menyu unapoingia."
+  "launchAtLoginHint": "Fungua TotalDrop kiotomatiki unapoingia.",
+  "launchAtLoginNeedsApproval": "Ruhusu TotalDrop katika Mipangilio ya Mfumo > Vipengee vya Kuingia ili ianze unapoingia.",
+  "openLoginItemsSettings": "Fungua Vipengee vya Kuingia"
 }

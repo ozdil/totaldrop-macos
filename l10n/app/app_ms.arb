@@ -190,5 +190,7 @@
   "settingsRelayServer": "Pelayan geganti",
   "settingsStunServer": "Pelayan STUN",
   "launchAtLogin": "Lancarkan semasa log masuk",
-  "launchAtLoginHint": "Pastikan TotalDrop sedia pada bar menu apabila anda log masuk."
+  "launchAtLoginHint": "Buka TotalDrop secara automatik apabila anda log masuk.",
+  "launchAtLoginNeedsApproval": "Benarkan TotalDrop dalam Seting Sistem > Item Log Masuk supaya bermula semasa log masuk.",
+  "openLoginItemsSettings": "Buka Item Log Masuk"
 }

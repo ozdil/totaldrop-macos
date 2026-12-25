@@ -190,5 +190,7 @@
   "settingsRelayServer": "Servidor de retransmissão",
   "settingsStunServer": "Servidor STUN",
   "launchAtLogin": "Abrir ao iniciar sessão",
-  "launchAtLoginHint": "Manter o TotalDrop pronto na barra de menus ao entrar."
+  "launchAtLoginHint": "Abrir o TotalDrop automaticamente ao iniciar sessão.",
+  "launchAtLoginNeedsApproval": "Permita o TotalDrop nas Definições do Sistema > Itens de início de sessão para iniciar ao entrar.",
+  "openLoginItemsSettings": "Abrir itens de início"
 }

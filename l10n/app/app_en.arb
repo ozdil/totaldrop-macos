@@ -286,6 +286,10 @@
   "@settingsStunServer": {"description": "Settings: label for the STUN server address field"},
   "launchAtLogin": "Launch at login",
   "@launchAtLogin": {"description": "Settings toggle: start TotalDrop when signing in to macOS"},
-  "launchAtLoginHint": "Keep TotalDrop ready in the menu bar when you sign in.",
-  "@launchAtLoginHint": {"description": "Settings hint under the Launch at login toggle on macOS"}
+  "launchAtLoginHint": "Open TotalDrop automatically when you sign in.",
+  "@launchAtLoginHint": {"description": "Settings hint under the Launch at login toggle on macOS"},
+  "launchAtLoginNeedsApproval": "Allow TotalDrop in System Settings > Login Items to start when you sign in.",
+  "@launchAtLoginNeedsApproval": {"description": "Settings warning shown when macOS Login Items status is requiresApproval"},
+  "openLoginItemsSettings": "Open Login Items",
+  "@openLoginItemsSettings": {"description": "Settings button that opens macOS System Settings Login Items page"}
 }

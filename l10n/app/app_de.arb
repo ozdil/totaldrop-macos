@@ -190,5 +190,7 @@
   "settingsRelayServer": "Relay-Server",
   "settingsStunServer": "STUN-Server",
   "launchAtLogin": "Bei der Anmeldung öffnen",
-  "launchAtLoginHint": "TotalDrop nach der Anmeldung in der Menüleiste bereithalten."
+  "launchAtLoginHint": "TotalDrop beim Anmelden automatisch öffnen.",
+  "launchAtLoginNeedsApproval": "Erlaube TotalDrop in den Systemeinstellungen > Anmeldeobjekte, damit es beim Anmelden startet.",
+  "openLoginItemsSettings": "Anmeldeobjekte öffnen"
 }

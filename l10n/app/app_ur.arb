@@ -190,5 +190,7 @@
   "settingsRelayServer": "ریلے سرور",
   "settingsStunServer": "STUN سرور",
   "launchAtLogin": "لاگ ان پر شروع کریں",
-  "launchAtLoginHint": "سائن ان کرتے وقت TotalDrop کو مینو بار میں تیار رکھیں۔"
+  "launchAtLoginHint": "سائن ان کرتے وقت TotalDrop کو خودکار طور پر کھولیں۔",
+  "launchAtLoginNeedsApproval": "سائن ان پر شروع کرنے کے لیے سسٹم سیٹنگز > لاگ اِن آئٹمز میں TotalDrop کی اجازت دیں۔",
+  "openLoginItemsSettings": "لاگ اِن آئٹمز کھولیں"
 }
