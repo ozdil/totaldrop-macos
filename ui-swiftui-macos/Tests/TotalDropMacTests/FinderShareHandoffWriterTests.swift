@@ -8,12 +8,27 @@ import Testing
 
 private final class SyscallRecorder: @unchecked Sendable {
     private let lock = NSLock()
+    private var _dirFds: Set<Int32> = []
     private var _tempFd: Int32 = -1
     private var _writeCalls = 0
     private var _tempCloseCalls = 0
     private var _renameCalls = 0
-    private var _unlinkedPaths: [String] = []
+    private var _unlinkedNames: [String] = []
     private var _errnoOverride: Int32?
+
+    func recordDirFd(_ fd: Int32) {
+        lock.lock()
+        defer { lock.unlock() }
+        if fd >= 0 {
+            _dirFds.insert(fd)
+        }
+    }
+
+    func isDirFd(_ fd: Int32) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return _dirFds.contains(fd)
+    }
 
     func setTempFd(_ fd: Int32) {
         lock.lock()
@@ -64,16 +79,16 @@ private final class SyscallRecorder: @unchecked Sendable {
         return _renameCalls
     }
 
-    func recordUnlink(_ path: String) {
+    func recordUnlink(_ name: String) {
         lock.lock()
         defer { lock.unlock() }
-        _unlinkedPaths.append(path)
+        _unlinkedNames.append(name)
     }
 
-    func unlinkedPaths() -> [String] {
+    func unlinkedNames() -> [String] {
         lock.lock()
         defer { lock.unlock() }
-        return _unlinkedPaths
+        return _unlinkedNames
     }
 
     func setErrnoOverride(_ code: Int32?) {
@@ -186,6 +201,41 @@ struct FinderShareHandoffWriterTests {
         #expect(writtenURL == totalDropDir.appendingPathComponent("handoff.json", isDirectory: false))
         #expect(posixMode(of: totalDropDir.path) == 0o700)
         #expect(posixMode(of: writtenURL.path) == 0o600)
+    }
+
+    @Test("Repairs mode-0300 owner-writable TotalDrop directory to 0700 and uses App Group")
+    func repairsMode0300TotalDropDirectory() throws {
+        // Root bypasses POSIX EACCES checks on mode-0300 directories.
+        guard Darwin.geteuid() != 0 else { return }
+
+        let fm = FileManager.default
+        let root = try makeTempRoot()
+        let groupDir = root.appendingPathComponent("group", isDirectory: true)
+        let totalDropDir = groupDir.appendingPathComponent("TotalDrop", isDirectory: true)
+        defer {
+            _ = Darwin.chmod(totalDropDir.path, mode_t(0o700))
+            try? fm.removeItem(at: root)
+        }
+
+        let appSupportDir = root.appendingPathComponent("app-support", isDirectory: true)
+        try fm.createDirectory(at: totalDropDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: appSupportDir, withIntermediateDirectories: true)
+        #expect(Darwin.chmod(totalDropDir.path, mode_t(0o300)) == 0)
+        #expect(posixMode(of: totalDropDir.path) == 0o300)
+
+        let writtenURL = try #require(
+            FinderShareHandoffWriter.writeHandoffEnvelopeReturningURL(
+                "{\"repaired\":true}",
+                groupContainerURL: groupDir,
+                appSupportURL: appSupportDir
+            )
+        )
+        let expectedFile = totalDropDir.appendingPathComponent("handoff.json", isDirectory: false)
+        #expect(writtenURL == expectedFile)
+        #expect(posixMode(of: totalDropDir.path) == 0o700)
+        #expect(posixMode(of: expectedFile.path) == 0o600)
+        #expect(try String(contentsOf: expectedFile, encoding: .utf8) == "{\"repaired\":true}")
+        #expect(!fm.fileExists(atPath: appSupportDir.appendingPathComponent("TotalDrop").path))
     }
 
     @Test("Falls back to Application Support when App Group container is nil, missing, or a regular file")
@@ -422,7 +472,7 @@ struct FinderShareHandoffWriterTests {
         #expect(remainingTempFiles(in: expectedDir).isEmpty)
     }
 
-    @Test("Cleans up temp file when rename fails against a non-empty directory")
+    @Test("Cleans up temp file when renameat fails against a non-empty directory")
     func cleansUpTempFileOnRenameFailure() throws {
         let fm = FileManager.default
         let root = try makeTempRoot()
@@ -446,7 +496,7 @@ struct FinderShareHandoffWriterTests {
         #expect(remainingTempFiles(in: totalDropDir).isEmpty)
     }
 
-    @Test("Retries EINTR writes and cleans up temp files on open, fchmod, write, and close failures")
+    @Test("Retries EINTR writes and cleans up temp files on openat, fchmod, write, and close failures")
     func cleansUpOnOpenWriteFchmodCloseFailures() throws {
         let fm = FileManager.default
         let root = try makeTempRoot()
@@ -463,9 +513,13 @@ struct FinderShareHandoffWriterTests {
         // 1. EINTR + partial write succeeds cleanly.
         let retryRec = SyscallRecorder()
         let retryOps = FinderShareHandoffWriter.Syscalls(
-            openDir: live.openDir,
+            openBaseDir: live.openBaseDir,
+            openDirAt: live.openDirAt,
+            isDirectoryAt: live.isDirectoryAt,
+            mkdirAt: live.mkdirAt,
+            fchmodDirAt: live.fchmodDirAt,
             fchmod: live.fchmod,
-            openTemp: live.openTemp,
+            openTempAt: live.openTempAt,
             writeBytes: { fd, ptr, count in
                 let call = retryRec.nextWriteCall()
                 if call == 1 {
@@ -479,8 +533,8 @@ struct FinderShareHandoffWriterTests {
             },
             lastErrno: { retryRec.consumeErrnoOverride() ?? live.lastErrno() },
             closeFd: live.closeFd,
-            renamePath: live.renamePath,
-            unlinkPath: live.unlinkPath
+            renameAt: live.renameAt,
+            unlinkAt: live.unlinkAt
         )
         let retried = FinderShareHandoffWriter.writeHandoffEnvelopeReturningURL(
             "{\"retry\":true}",
@@ -493,34 +547,42 @@ struct FinderShareHandoffWriterTests {
         #expect(try String(contentsOf: expectedFile, encoding: .utf8) == "{\"retry\":true}")
         #expect(remainingTempFiles(in: totalDropDir).isEmpty)
 
-        // 2. openTemp failure returns nil without writing, closing a temp fd, renaming, or unlinking.
+        // 2. openTempAt failure returns nil without writing, closing a temp fd, renaming, or unlinking.
         let openRec = SyscallRecorder()
         let openFailOps = FinderShareHandoffWriter.Syscalls(
-            openDir: { path in
-                let fd = live.openDir(path)
-                openRec.setTempFd(fd)
+            openBaseDir: { path in
+                let fd = live.openBaseDir(path)
+                openRec.recordDirFd(fd)
                 return fd
             },
+            openDirAt: { parentFd, name in
+                let fd = live.openDirAt(parentFd, name)
+                openRec.recordDirFd(fd)
+                return fd
+            },
+            isDirectoryAt: live.isDirectoryAt,
+            mkdirAt: live.mkdirAt,
+            fchmodDirAt: live.fchmodDirAt,
             fchmod: live.fchmod,
-            openTemp: { _, _ in -1 },
+            openTempAt: { _, _, _ in -1 },
             writeBytes: { fd, ptr, count in
                 _ = openRec.nextWriteCall()
                 return live.writeBytes(fd, ptr, count)
             },
             lastErrno: live.lastErrno,
             closeFd: { fd in
-                if fd != openRec.tempFd() {
+                if !openRec.isDirFd(fd) {
                     openRec.recordTempClose()
                 }
                 return live.closeFd(fd)
             },
-            renamePath: { src, dst in
+            renameAt: { dirFd, srcName, dstName in
                 openRec.recordRename()
-                return live.renamePath(src, dst)
+                return live.renameAt(dirFd, srcName, dstName)
             },
-            unlinkPath: { path in
-                openRec.recordUnlink(path)
-                return live.unlinkPath(path)
+            unlinkAt: { dirFd, name in
+                openRec.recordUnlink(name)
+                return live.unlinkAt(dirFd, name)
             }
         )
         #expect(
@@ -534,21 +596,25 @@ struct FinderShareHandoffWriterTests {
         #expect(openRec.writeCalls() == 0)
         #expect(openRec.tempCloseCalls() == 0)
         #expect(openRec.renameCalls() == 0)
-        #expect(openRec.unlinkedPaths().isEmpty)
+        #expect(openRec.unlinkedNames().isEmpty)
         #expect(remainingTempFiles(in: totalDropDir).isEmpty)
 
-        // 3. fchmod failure on temp fd closes fd and unlinks temp file without writing or renaming.
+        // 3. fchmod failure on temp fd closes fd and unlinks leaf temp name without writing or renaming.
         let fchmodRec = SyscallRecorder()
         let fchmodFailOps = FinderShareHandoffWriter.Syscalls(
-            openDir: live.openDir,
+            openBaseDir: live.openBaseDir,
+            openDirAt: live.openDirAt,
+            isDirectoryAt: live.isDirectoryAt,
+            mkdirAt: live.mkdirAt,
+            fchmodDirAt: live.fchmodDirAt,
             fchmod: { fd, mode in
                 if fd == fchmodRec.tempFd() {
                     return -1
                 }
                 return live.fchmod(fd, mode)
             },
-            openTemp: { path, mode in
-                let fd = live.openTemp(path, mode)
+            openTempAt: { dirFd, name, mode in
+                let fd = live.openTempAt(dirFd, name, mode)
                 fchmodRec.setTempFd(fd)
                 return fd
             },
@@ -563,13 +629,13 @@ struct FinderShareHandoffWriterTests {
                 }
                 return live.closeFd(fd)
             },
-            renamePath: { src, dst in
+            renameAt: { dirFd, srcName, dstName in
                 fchmodRec.recordRename()
-                return live.renamePath(src, dst)
+                return live.renameAt(dirFd, srcName, dstName)
             },
-            unlinkPath: { path in
-                fchmodRec.recordUnlink(path)
-                return live.unlinkPath(path)
+            unlinkAt: { dirFd, name in
+                fchmodRec.recordUnlink(name)
+                return live.unlinkAt(dirFd, name)
             }
         )
         #expect(
@@ -583,16 +649,22 @@ struct FinderShareHandoffWriterTests {
         #expect(fchmodRec.writeCalls() == 0)
         #expect(fchmodRec.tempCloseCalls() == 1)
         #expect(fchmodRec.renameCalls() == 0)
-        #expect(fchmodRec.unlinkedPaths().count == 1)
+        #expect(fchmodRec.unlinkedNames().count == 1)
+        #expect(fchmodRec.unlinkedNames().first?.hasPrefix(".handoff-") == true)
+        #expect(fchmodRec.unlinkedNames().first?.contains("/") == false)
         #expect(remainingTempFiles(in: totalDropDir).isEmpty)
 
         // 4. write failure (EIO) unlinks temp file and skips rename.
         let writeRec = SyscallRecorder()
         let writeFailOps = FinderShareHandoffWriter.Syscalls(
-            openDir: live.openDir,
+            openBaseDir: live.openBaseDir,
+            openDirAt: live.openDirAt,
+            isDirectoryAt: live.isDirectoryAt,
+            mkdirAt: live.mkdirAt,
+            fchmodDirAt: live.fchmodDirAt,
             fchmod: live.fchmod,
-            openTemp: { path, mode in
-                let fd = live.openTemp(path, mode)
+            openTempAt: { dirFd, name, mode in
+                let fd = live.openTempAt(dirFd, name, mode)
                 writeRec.setTempFd(fd)
                 return fd
             },
@@ -608,13 +680,13 @@ struct FinderShareHandoffWriterTests {
                 }
                 return live.closeFd(fd)
             },
-            renamePath: { src, dst in
+            renameAt: { dirFd, srcName, dstName in
                 writeRec.recordRename()
-                return live.renamePath(src, dst)
+                return live.renameAt(dirFd, srcName, dstName)
             },
-            unlinkPath: { path in
-                writeRec.recordUnlink(path)
-                return live.unlinkPath(path)
+            unlinkAt: { dirFd, name in
+                writeRec.recordUnlink(name)
+                return live.unlinkAt(dirFd, name)
             }
         )
         #expect(
@@ -628,16 +700,20 @@ struct FinderShareHandoffWriterTests {
         #expect(writeRec.writeCalls() == 1)
         #expect(writeRec.tempCloseCalls() == 1)
         #expect(writeRec.renameCalls() == 0)
-        #expect(writeRec.unlinkedPaths().count == 1)
+        #expect(writeRec.unlinkedNames().count == 1)
         #expect(remainingTempFiles(in: totalDropDir).isEmpty)
 
         // 5. write returning 0 terminates cleanly and unlinks temp file without looping.
         let zeroRec = SyscallRecorder()
         let zeroWriteOps = FinderShareHandoffWriter.Syscalls(
-            openDir: live.openDir,
+            openBaseDir: live.openBaseDir,
+            openDirAt: live.openDirAt,
+            isDirectoryAt: live.isDirectoryAt,
+            mkdirAt: live.mkdirAt,
+            fchmodDirAt: live.fchmodDirAt,
             fchmod: live.fchmod,
-            openTemp: { path, mode in
-                let fd = live.openTemp(path, mode)
+            openTempAt: { dirFd, name, mode in
+                let fd = live.openTempAt(dirFd, name, mode)
                 zeroRec.setTempFd(fd)
                 return fd
             },
@@ -652,13 +728,13 @@ struct FinderShareHandoffWriterTests {
                 }
                 return live.closeFd(fd)
             },
-            renamePath: { src, dst in
+            renameAt: { dirFd, srcName, dstName in
                 zeroRec.recordRename()
-                return live.renamePath(src, dst)
+                return live.renameAt(dirFd, srcName, dstName)
             },
-            unlinkPath: { path in
-                zeroRec.recordUnlink(path)
-                return live.unlinkPath(path)
+            unlinkAt: { dirFd, name in
+                zeroRec.recordUnlink(name)
+                return live.unlinkAt(dirFd, name)
             }
         )
         #expect(
@@ -672,16 +748,20 @@ struct FinderShareHandoffWriterTests {
         #expect(zeroRec.writeCalls() == 1)
         #expect(zeroRec.tempCloseCalls() == 1)
         #expect(zeroRec.renameCalls() == 0)
-        #expect(zeroRec.unlinkedPaths().count == 1)
+        #expect(zeroRec.unlinkedNames().count == 1)
         #expect(remainingTempFiles(in: totalDropDir).isEmpty)
 
         // 6. close failure on temp fd unlinks temp file and skips rename.
         let closeRec = SyscallRecorder()
         let closeFailOps = FinderShareHandoffWriter.Syscalls(
-            openDir: live.openDir,
+            openBaseDir: live.openBaseDir,
+            openDirAt: live.openDirAt,
+            isDirectoryAt: live.isDirectoryAt,
+            mkdirAt: live.mkdirAt,
+            fchmodDirAt: live.fchmodDirAt,
             fchmod: live.fchmod,
-            openTemp: { path, mode in
-                let fd = live.openTemp(path, mode)
+            openTempAt: { dirFd, name, mode in
+                let fd = live.openTempAt(dirFd, name, mode)
                 closeRec.setTempFd(fd)
                 return fd
             },
@@ -695,13 +775,13 @@ struct FinderShareHandoffWriterTests {
                 }
                 return live.closeFd(fd)
             },
-            renamePath: { src, dst in
+            renameAt: { dirFd, srcName, dstName in
                 closeRec.recordRename()
-                return live.renamePath(src, dst)
+                return live.renameAt(dirFd, srcName, dstName)
             },
-            unlinkPath: { path in
-                closeRec.recordUnlink(path)
-                return live.unlinkPath(path)
+            unlinkAt: { dirFd, name in
+                closeRec.recordUnlink(name)
+                return live.unlinkAt(dirFd, name)
             }
         )
         #expect(
@@ -714,7 +794,7 @@ struct FinderShareHandoffWriterTests {
         )
         #expect(closeRec.tempCloseCalls() == 1)
         #expect(closeRec.renameCalls() == 0)
-        #expect(closeRec.unlinkedPaths().count == 1)
+        #expect(closeRec.unlinkedNames().count == 1)
         #expect(remainingTempFiles(in: totalDropDir).isEmpty)
 
         // Existing valid handoff.json must remain intact after all failed attempts.
