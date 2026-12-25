@@ -532,6 +532,7 @@ fn e2e_35_locale_parity_and_security_rejection_matrix() {
     let check = take_json(unsafe {
         totaldrop_mac_inspect_send_text_json(
             cstr(&oversized).as_ptr(),
+            oversized.len() as u64,
             cstr(r#"["en-US"]"#).as_ptr(),
             ptr::null(),
         )

@@ -58,6 +58,7 @@ fn e2e_handoff_matrix_ttl_skew_bounds_and_busy_preservation() {
             cstr("files").as_ptr(),
             cstr(&items).as_ptr(),
             ptr::null(),
+            0,
             ptr::null(),
             now,
         )
@@ -134,12 +135,14 @@ fn e2e_handoff_matrix_ttl_skew_bounds_and_busy_preservation() {
     }
 
     // 2. Text handoff with Bidi RLO flag.
+    let text_note = "secret\u{202E}note";
     // SAFETY: Valid CString pointers.
     let enc_text = take_json(unsafe {
         totaldrop_mac_encode_handoff_json(
             cstr("text").as_ptr(),
             ptr::null(),
-            cstr("secret\u{202E}note").as_ptr(),
+            cstr(text_note).as_ptr(),
+            text_note.len() as u64,
             ptr::null(),
             now,
         )
@@ -167,6 +170,7 @@ fn e2e_handoff_matrix_ttl_skew_bounds_and_busy_preservation() {
             cstr("url").as_ptr(),
             ptr::null(),
             ptr::null(),
+            0,
             cstr("https://totaldrop.app/r#7-harbor-rocket").as_ptr(),
             now,
         )
@@ -233,6 +237,7 @@ fn e2e_notifications_and_lifecycle_policy_multilingual_invariants() {
                 cstr("done").as_ptr(),
                 false,
                 false,
+                0,
                 ptr::null(),
                 cstr("1 file").as_ptr(),
                 true,
@@ -249,6 +254,7 @@ fn e2e_notifications_and_lifecycle_policy_multilingual_invariants() {
                 cstr("done").as_ptr(),
                 false,
                 true,
+                0,
                 ptr::null(),
                 cstr("CONFIDENTIAL_BANK_PIN_4242").as_ptr(),
                 false,
@@ -278,6 +284,7 @@ fn e2e_notifications_and_lifecycle_policy_multilingual_invariants() {
                 cstr("offer_ready").as_ptr(),
                 false,
                 false,
+                0,
                 ptr::null(),
                 cstr(&long_spoof).as_ptr(),
                 false,
