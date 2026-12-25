@@ -700,6 +700,7 @@ public final class MacAppModel {
                 return
             }
             transientBanner = nil
+            invalidateQRImports()
             phase = .idle
             selectedTab = .receive
             receiveInputCode = displayCode
@@ -827,7 +828,7 @@ public final class MacAppModel {
         }
         activeQRImportTask = nil
         qrImportGeneration &+= 1
-        guard let code = payloads.prefix(64).lazy.compactMap({ extractCodeFromClipboardText($0) }).first else {
+        guard let code = payloads.prefix(64).lazy.compactMap({ self.extractCodeFromClipboardText($0) }).first else {
             transientBanner = t(
                 "receiveQrNotFound",
                 fallback: "There is no TotalDrop code in that image."
