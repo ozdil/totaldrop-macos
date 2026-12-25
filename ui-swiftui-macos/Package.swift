@@ -66,9 +66,19 @@ let package = Package(
                 .linkedFramework("CoreFoundation"),
             ]
         ),
+        .target(
+            name: "FinderShareHandoff",
+            path: "Sources/FinderShareHandoff",
+            swiftSettings: [
+                .swiftLanguageMode(.v6),
+            ],
+            linkerSettings: [
+                .linkedFramework("Foundation"),
+            ]
+        ),
         .executableTarget(
             name: "FinderShareExtension",
-            dependencies: ["CTotalDropMacFFI"],
+            dependencies: ["CTotalDropMacFFI", "FinderShareHandoff"],
             path: "Sources/FinderShareExtension",
             swiftSettings: [
                 .swiftLanguageMode(.v6),
@@ -85,7 +95,7 @@ let package = Package(
         ),
         .testTarget(
             name: "TotalDropMacTests",
-            dependencies: ["TotalDropMac", "CTotalDropMacFFI"],
+            dependencies: ["TotalDropMac", "CTotalDropMacFFI", "FinderShareHandoff"],
             path: "Tests/TotalDropMacTests",
             swiftSettings: [
                 .swiftLanguageMode(.v6),

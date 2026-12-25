@@ -4,6 +4,7 @@
 import AppKit
 import CTotalDropMacFFI
 import Darwin
+import FinderShareHandoff
 import Foundation
 import Observation
 import SwiftUI
@@ -248,7 +249,9 @@ public final class ShareViewController: NSViewController {
         }
 
         let failureMessage = l10n.strings["sendAddFailed"] ?? "The files could not be added."
-        guard let envelope, let writtenURL = Self.writeHandoffEnvelopeReturningURL(envelope) else {
+        guard let envelope,
+              let writtenURL = FinderShareHandoffWriter.writeHandoffEnvelopeReturningURL(envelope)
+        else {
             sheetState.errorMessage = failureMessage
             return
         }
@@ -260,114 +263,6 @@ public final class ShareViewController: NSViewController {
             return
         }
         extensionContext?.completeRequest(returningItems: [], completionHandler: nil)
-    }
-
-    /// Hard upper bound matching Rust `MAX_HANDOFF_BYTES` (`2 MiB`).
-    private static let maxEnvelopeBytes: Int = 2_097_152
-
-    /// Writes `envelopeJSON` atomically to the shared App Group container only when
-    /// it exists and is writable; otherwise falls back to the extension's own
-    /// Application Support directory (`shareExtensionHandoffFileURL()` on the host).
-    static func writeHandoffEnvelope(
-        _ envelopeJSON: String,
-        groupContainerURL: URL? = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: "group.app.totaldrop.mac"),
-        appSupportURL: URL? = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-    ) -> Bool {
-        writeHandoffEnvelopeReturningURL(
-            envelopeJSON,
-            groupContainerURL: groupContainerURL,
-            appSupportURL: appSupportURL
-        ) != nil
-    }
-
-    static func writeHandoffEnvelopeReturningURL(
-        _ envelopeJSON: String,
-        groupContainerURL: URL? = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: "group.app.totaldrop.mac"),
-        appSupportURL: URL? = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-    ) -> URL? {
-        let data = Data(envelopeJSON.utf8)
-        guard !data.isEmpty, data.count <= maxEnvelopeBytes else { return nil }
-
-        let fm = FileManager.default
-        let fallbackBase = appSupportURL
-            ?? fm.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support", isDirectory: true)
-
-        var candidates: [URL] = []
-        if let groupContainerURL {
-            var groupStat = stat()
-            if Darwin.lstat(groupContainerURL.path, &groupStat) == 0,
-               (groupStat.st_mode & S_IFMT) == S_IFDIR,
-               Darwin.access(groupContainerURL.path, W_OK | X_OK) == 0
-            {
-                candidates.append(groupContainerURL)
-            }
-        }
-        candidates.append(fallbackBase)
-
-        for base in candidates {
-            if let target = writeEnvelopeData(data, under: base, fileManager: fm) {
-                return target
-            }
-        }
-        return nil
-    }
-
-    private static func writeEnvelopeData(_ data: Data, under base: URL, fileManager fm: FileManager) -> URL? {
-        let dir = base.appendingPathComponent("TotalDrop", isDirectory: true)
-        let target = dir.appendingPathComponent("handoff.json", isDirectory: false)
-
-        var dirStat = stat()
-        if Darwin.lstat(dir.path, &dirStat) == 0 {
-            guard (dirStat.st_mode & S_IFMT) == S_IFDIR else { return nil }
-            _ = Darwin.chmod(dir.path, mode_t(0o700))
-        } else {
-            do {
-                try fm.createDirectory(
-                    at: dir,
-                    withIntermediateDirectories: true,
-                    attributes: [.posixPermissions: 0o700]
-                )
-            } catch {
-                return nil
-            }
-            guard Darwin.lstat(dir.path, &dirStat) == 0,
-                  (dirStat.st_mode & S_IFMT) == S_IFDIR
-            else {
-                return nil
-            }
-            _ = Darwin.chmod(dir.path, mode_t(0o700))
-        }
-
-        let tmp = dir.appendingPathComponent(".handoff-\(UUID().uuidString).tmp", isDirectory: false)
-        let fd = Darwin.open(tmp.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, mode_t(0o600))
-        guard fd >= 0 else { return nil }
-
-        _ = Darwin.fchmod(fd, mode_t(0o600))
-        var written = 0
-        let writeOK = data.withUnsafeBytes { rawBuf -> Bool in
-            guard let basePtr = rawBuf.baseAddress else { return false }
-            while written < rawBuf.count {
-                let n = Darwin.write(fd, basePtr.advanced(by: written), rawBuf.count - written)
-                if n > 0 {
-                    written += n
-                } else if n < 0 && Darwin.errno == EINTR {
-                    continue
-                } else {
-                    return false
-                }
-            }
-            return true
-        }
-        let closeOK = Darwin.close(fd) == 0
-        guard writeOK && closeOK else {
-            _ = Darwin.unlink(tmp.path)
-            return nil
-        }
-        if Darwin.rename(tmp.path, target.path) != 0 {
-            _ = Darwin.unlink(tmp.path)
-            return nil
-        }
-        return target
     }
 
     private func cancelExtension() {
