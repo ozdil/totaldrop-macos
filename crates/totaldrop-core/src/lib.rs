@@ -466,8 +466,13 @@ impl PreparedSend {
     ///
     /// Scanning runs on a blocking worker and is awaited until it exits rather
     /// than detached; a cleanup guard is held for [`Stop::wait_cleanup`] for
-    /// the lifetime of the scan, and dropping or aborting this future mid-scan
-    /// signals `stop` immediately.
+    /// the lifetime of the scan.
+    ///
+    /// Dropping or aborting this future during the scan calls [`Stop::stop`] on
+    /// `stop`, which is final (that `Stop` handle cannot be reused for a retry).
+    /// After a stop, both `new_with` and [`Stop::wait_cleanup`] wait without a
+    /// limit if a filesystem read hangs; callers should apply their own timeout
+    /// (`wait_cleanup` is cancel-safe and may be called again).
     pub async fn new_with(opts: &SendOptions, paths: Vec<PathBuf>, stop: &Stop) -> Result<Self> {
         Self::prepare_with_scan(opts, stop, move |scan_stop| {
             transfer::scan_with(&paths, &scan_stop)
@@ -1432,5 +1437,41 @@ mod tests {
         assert!(exited.load(std::sync::atomic::Ordering::SeqCst));
         let err = prep_task.await.unwrap().unwrap_err();
         assert!(matches!(err, Error::Stopped));
+    }
+
+    #[tokio::test]
+    async fn prepared_send_new_with_stops_real_file_scan_mid_chunk() {
+        let dir = std::env::temp_dir().join(format!(
+            "totaldrop-core-new-with-mid-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("real-scan.bin");
+        std::fs::write(&file, vec![0x5Au8; totaldrop_crypto::CHUNK_SIZE + 1024]).unwrap();
+
+        let stop = Stop::new();
+        let hook_stop = stop.clone();
+        let chunks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let hook_chunks = Arc::clone(&chunks);
+        let _hook = transfer::install_scan_chunk_hook(
+            file.clone(),
+            Arc::new(move || {
+                hook_chunks.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                hook_stop.stop();
+            }),
+        );
+
+        let err = PreparedSend::new_with(&SendOptions::default(), vec![file], &stop)
+            .await
+            .unwrap_err();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            matches!(err, Error::Stopped),
+            "expected Error::Stopped from real PreparedSend::new_with scan, got {err:?}"
+        );
+        assert_eq!(chunks.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 }

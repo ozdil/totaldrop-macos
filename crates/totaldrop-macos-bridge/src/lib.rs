@@ -1957,4 +1957,47 @@ mod tests {
         accept_task.abort();
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[tokio::test]
+    async fn prepare_macos_file_send_stops_mid_scan_on_large_sparse_file() {
+        let dir = std::env::temp_dir().join(format!(
+            "totaldrop-mac-scan-stop-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("sparse.bin");
+        let created = std::fs::File::create(&file).unwrap();
+        // Sparse 40 GiB file occupies minimal disk blocks while taking seconds to hash.
+        created.set_len(40_000_000_000).unwrap();
+        drop(created);
+
+        let config = MacTransferConfig {
+            server: "ws://127.0.0.1:9".to_owned(),
+            ..MacTransferConfig::default()
+        };
+        let stop = MacStopHandle::new();
+        let stop_task = stop.clone();
+        let prep_task = tokio::spawn({
+            let files = vec![file];
+            async move { prepare_macos_file_send(&config, &files, &stop_task).await }
+        });
+
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        stop.cancel();
+
+        let err = tokio::time::timeout(std::time::Duration::from_secs(5), prep_task)
+            .await
+            .expect("prepare_macos_file_send must stop promptly during scan")
+            .unwrap()
+            .unwrap_err();
+        assert!(
+            matches!(err, CoreError::Stopped),
+            "expected CoreError::Stopped mid-scan, got {err:?}"
+        );
+        stop.wait_cleanup().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

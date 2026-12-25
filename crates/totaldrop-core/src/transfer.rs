@@ -331,6 +331,46 @@ fn changed_after_scan(path: &Path) -> Error {
     )))
 }
 
+#[cfg(test)]
+type ScanChunkHook = Arc<dyn Fn() + Send + Sync>;
+
+#[cfg(test)]
+static SCAN_CHUNK_HOOKS: std::sync::Mutex<Vec<(PathBuf, ScanChunkHook)>> =
+    std::sync::Mutex::new(Vec::new());
+
+#[cfg(test)]
+pub(crate) struct ScanChunkHookGuard(PathBuf);
+
+#[cfg(test)]
+impl Drop for ScanChunkHookGuard {
+    fn drop(&mut self) {
+        if let Ok(mut hooks) = SCAN_CHUNK_HOOKS.lock() {
+            hooks.retain(|(p, _)| p != &self.0);
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn install_scan_chunk_hook(path: PathBuf, hook: ScanChunkHook) -> ScanChunkHookGuard {
+    if let Ok(mut hooks) = SCAN_CHUNK_HOOKS.lock() {
+        hooks.push((path.clone(), hook));
+    }
+    ScanChunkHookGuard(path)
+}
+
+#[cfg(test)]
+fn fire_scan_chunk_hook(path: &Path) {
+    let hook = SCAN_CHUNK_HOOKS.lock().ok().and_then(|hooks| {
+        hooks
+            .iter()
+            .find(|(p, _)| p.as_path() == path)
+            .map(|(_, h)| Arc::clone(h))
+    });
+    if let Some(h) = hook {
+        h();
+    }
+}
+
 fn read_chunk<R: Read>(file: &mut R, buf: &mut [u8], stop: &Stop) -> Result<usize> {
     let mut filled = 0usize;
     while filled < buf.len() {
@@ -394,6 +434,8 @@ fn scan_file(
         total_bytes = total_bytes
             .checked_add(n as u64)
             .ok_or(Error::Protocol("file too large"))?;
+        #[cfg(test)]
+        fire_scan_chunk_hook(path);
     }
     if stop.is_stopped() {
         return Err(Error::Stopped);
@@ -3113,5 +3155,39 @@ mod tests {
             "expected Error::Stopped, got {err:?}"
         );
         assert_eq!(reader.reads, 1);
+    }
+
+    #[test]
+    fn scan_with_stops_mid_file_after_first_chunk() {
+        let dir = std::env::temp_dir().join(format!(
+            "totaldrop-core-scan-mid-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("multi-chunk.bin");
+        std::fs::write(&file, vec![0x42u8; CHUNK_SIZE + 1024]).unwrap();
+
+        let stop = Stop::new();
+        let hook_stop = stop.clone();
+        let fired = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let hook_fired = Arc::clone(&fired);
+        let _hook = install_scan_chunk_hook(
+            file.clone(),
+            Arc::new(move || {
+                hook_fired.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                hook_stop.stop();
+            }),
+        );
+
+        let err = scan_with(std::slice::from_ref(&file), &stop).unwrap_err();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            matches!(err, Error::Stopped),
+            "expected Error::Stopped after first chunk stop, got {err:?}"
+        );
+        assert_eq!(fired.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 }

@@ -23,10 +23,9 @@ struct Inner {
     active_cleanups: AtomicUsize,
 }
 
-/// Guard keeping [`Stop::wait_cleanup`] pending until dropped.
-pub(crate) struct CleanupGuard(Arc<Inner>);
+pub(crate) struct CleanupDec(Arc<Inner>);
 
-impl Drop for CleanupGuard {
+impl Drop for CleanupDec {
     fn drop(&mut self) {
         if self.0.active_cleanups.fetch_sub(1, Ordering::SeqCst) == 1 {
             self.0.cleanup_notify.notify_waiters();
@@ -64,15 +63,16 @@ impl Stop {
         notified.await;
     }
 
-    /// Marks a background cleanup activity as in flight until the returned
-    /// guard is dropped.
-    pub(crate) fn begin_cleanup(&self) -> CleanupGuard {
+    /// Marks an in-process cleanup or teardown operation active until the
+    /// returned guard is dropped (used by blocking scan workers that cannot
+    /// depend on an ambient Tokio runtime handle).
+    pub(crate) fn begin_cleanup(&self) -> CleanupDec {
         self.0.active_cleanups.fetch_add(1, Ordering::SeqCst);
-        CleanupGuard(Arc::clone(&self.0))
+        CleanupDec(Arc::clone(&self.0))
     }
 
-    /// Records a background cleanup task (such as receive stream shutdown)
-    /// that must finish before teardown reports complete.
+    /// Records a background cleanup task (such as aborted receive stream or
+    /// placement shutdown) that must finish before teardown reports complete.
     pub(crate) fn register_cleanup(&self, handle: tokio::task::JoinHandle<()>) {
         if handle.is_finished() {
             return;
@@ -80,6 +80,9 @@ impl Stop {
         let Ok(rt) = tokio::runtime::Handle::try_current() else {
             return;
         };
+        // Increment before spawning so a concurrent `wait_cleanup` sees the task
+        // immediately, and keep the counter elevated until `handle` completes
+        // even if a `wait_cleanup` caller times out or is dropped.
         let guard = self.begin_cleanup();
         rt.spawn(async move {
             let _guard = guard;
@@ -89,8 +92,8 @@ impl Stop {
 
     /// Waits for every background cleanup task registered on this handle.
     ///
-    /// Cancel-safe and multi-waiter-safe: cancelling or repeating a call never
-    /// discards completion tracking for in-flight cleanup work.
+    /// Cancel-safe: dropping a timed-out future or calling this concurrently
+    /// from multiple clones does not consume pending cleanup registrations.
     pub async fn wait_cleanup(&self) {
         loop {
             let notified = self.0.cleanup_notify.notified();
