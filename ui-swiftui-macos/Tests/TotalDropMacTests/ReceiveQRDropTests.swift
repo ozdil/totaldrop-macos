@@ -193,21 +193,37 @@ struct ReceiveQRDropTests {
     }
 
     @Test("ReceiveView validates QR pixel bounds before Vision (accepts 24 MP / 6K, rejects bombs)")
-    func receiveViewRejectsHugePixelDimensionsBeforeVision() {
-        let bombPNG = Self.makeSyntheticPNGHeader(width: 20_000, height: 20_000)
-        #expect(bombPNG.count < 128)
+    func receiveViewRejectsHugePixelDimensionsBeforeVision() throws {
+        // Real compressed PNGs (including IDAT) so ImageIO actually parses header dimensions
+        // instead of failing early on a truncated file.
+        let bombPNG = try #require(Self.makeBlankGrayPNG(width: 12_000, height: 12_000))
+        #expect(bombPNG.count < 1_000_000)
+        let bombDims = try #require(Self.readImageDimensions(from: bombPNG))
+        #expect(bombDims.width == 12_000 && bombDims.height == 12_000)
         #expect(!ReceiveView.validateQRImageDimensions(data: bombPNG))
         #expect(ReceiveView.decodeQRPayloads(from: bombPNG).isEmpty)
 
         // Exact boundary and overflow guard.
-        let tallInvalid = Self.makeSyntheticPNGHeader(width: 1, height: 9_000)
+        let tallInvalid = try #require(Self.makeBlankGrayPNG(width: 1, height: 9_000))
+        let tallDims = try #require(Self.readImageDimensions(from: tallInvalid))
+        #expect(tallDims.width == 1 && tallDims.height == 9_000)
         #expect(!ReceiveView.validateQRImageDimensions(data: tallInvalid))
-        let iphone24MP = Self.makeSyntheticPNGHeader(width: 5_712, height: 4_284)
+
+        let iphone24MP = try #require(Self.makeBlankGrayPNG(width: 5_712, height: 4_284))
+        let iphoneDims = try #require(Self.readImageDimensions(from: iphone24MP))
+        #expect(iphoneDims.width == 5_712 && iphoneDims.height == 4_284)
         #expect(ReceiveView.validateQRImageDimensions(data: iphone24MP))
-        let screenshot6K = Self.makeSyntheticPNGHeader(width: 6_016, height: 3_384)
+
+        let screenshot6K = try #require(Self.makeBlankGrayPNG(width: 6_016, height: 3_384))
+        let screenshotDims = try #require(Self.readImageDimensions(from: screenshot6K))
+        #expect(screenshotDims.width == 6_016 && screenshotDims.height == 3_384)
         #expect(ReceiveView.validateQRImageDimensions(data: screenshot6K))
-        let overPixels = Self.makeSyntheticPNGHeader(width: 8_000, height: 8_000)
+
+        let overPixels = try #require(Self.makeBlankGrayPNG(width: 8_000, height: 8_000))
+        let overDims = try #require(Self.readImageDimensions(from: overPixels))
+        #expect(overDims.width == 8_000 && overDims.height == 8_000)
         #expect(!ReceiveView.validateQRImageDimensions(data: overPixels))
+
         let emptyData = Data()
         #expect(!ReceiveView.validateQRImageDimensions(data: emptyData))
     }
@@ -250,40 +266,41 @@ struct ReceiveQRDropTests {
         #expect(model.transientBanner == model.t("receiveQrNotFound", fallback: "There is no TotalDrop code in that image."))
     }
 
-    private static func crc32(_ bytes: [UInt8]) -> UInt32 {
-        var crc: UInt32 = 0xFFFF_FFFF
-        for byte in bytes {
-            crc ^= UInt32(byte)
-            for _ in 0..<8 {
-                if (crc & 1) != 0 {
-                    crc = (crc >> 1) ^ 0xEDB8_8320
-                } else {
-                    crc >>= 1
-                }
-            }
+    private static func readImageDimensions(from data: Data) -> (width: Int, height: Int)? {
+        let sourceOptions: [CFString: Any] = [
+            kCGImageSourceShouldCache: false,
+            kCGImageSourceShouldCacheImmediately: false,
+        ]
+        guard let source = CGImageSourceCreateWithData(data as CFData, sourceOptions as CFDictionary),
+              CGImageSourceGetCount(source) > 0,
+              let properties = CGImageSourceCopyPropertiesAtIndex(
+                  source,
+                  0,
+                  sourceOptions as CFDictionary
+              ) as? [CFString: Any],
+              let width = (properties[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue,
+              let height = (properties[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue
+        else {
+            return nil
         }
-        return ~crc
+        return (width: width, height: height)
     }
 
-    private static func appendPNGChunk(type: String, data: [UInt8], to out: inout Data) {
-        var lengthBE = UInt32(data.count).bigEndian
-        withUnsafeBytes(of: &lengthBE) { out.append(contentsOf: $0) }
-        var body = Array(type.utf8)
-        body.append(contentsOf: data)
-        out.append(contentsOf: body)
-        var crcBE = crc32(body).bigEndian
-        withUnsafeBytes(of: &crcBE) { out.append(contentsOf: $0) }
-    }
-
-    private static func makeSyntheticPNGHeader(width: UInt32, height: UInt32) -> Data {
-        var out = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
-        var ihdr: [UInt8] = []
-        withUnsafeBytes(of: width.bigEndian) { ihdr.append(contentsOf: $0) }
-        withUnsafeBytes(of: height.bigEndian) { ihdr.append(contentsOf: $0) }
-        ihdr.append(contentsOf: [8, 2, 0, 0, 0]) // 8-bit RGB, no interlace
-        appendPNGChunk(type: "IHDR", data: ihdr, to: &out)
-        appendPNGChunk(type: "IEND", data: [], to: &out)
-        return out
+    private static func makeBlankGrayPNG(width: Int, height: Int) -> Data? {
+        guard let ctx = CGContext(
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceGray(),
+            bitmapInfo: CGImageAlphaInfo.none.rawValue
+        ) else {
+            return nil
+        }
+        ctx.setFillColor(gray: 1, alpha: 1)
+        ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        return ctx.makeImage().flatMap(encodeCGImageAsPNG)
     }
 
     private static func encodeCGImageAsPNG(_ image: CGImage) -> Data? {
